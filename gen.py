@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""Generate the Log Meal and What Can I Eat Shortcuts.
+
+    python3 gen.py            # writes signed files to dist/
+    python3 gen.py --stub     # also writes Mac-testable variants (no MacroFactor,
+                              # no prompts, fixed location) to dist/stub/
+"""
+import json
+import os
+import plistlib
+import re
+import subprocess
+import sys
+import uuid
+
+import prompts
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OBJ = "￼"  # placeholder character Shortcuts uses for an inline variable
+CACHE_PATH = "/macro-bridge/summary.txt"
+MF = {
+    "BundleIdentifier": "com.sbs.diet",
+    "Name": "MacroFactor",
+    "TeamIdentifier": "QWPVJ94SN8",
+}
+STUB_MEAL = "chicken burrito bowl at Chipotle with rice, black beans, cheese and salsa"
+STUB_LOCATION = ("37.7897", "-122.4011")
+STUB_SUMMARY = json.dumps({
+    "consumed": {"energy": 1250, "protein": 80, "carbs": 130, "fat": 45},
+    "remaining": {
+        "energy": {"target": 950}, "protein": {"target": 85},
+        "carbs": {"target": 90}, "fat": {"target": 25},
+    },
+})
+# Strips characters that would break the JSON request body the text is placed in.
+UNSAFE = r'["\\\p{Cc}]'
+
+
+def ref(action_uuid, name, prop=None):
+    """Reference to an earlier action's output, optionally one of its properties."""
+    r = {"Type": "ActionOutput", "OutputUUID": action_uuid, "OutputName": name}
+    if prop:
+        r["Aggrandizements"] = [{"Type": "WFPropertyVariableAggrandizement", "PropertyName": prop}]
+    return r
+
+
+def attach(r):
+    return {"Value": r, "WFSerializationType": "WFTextTokenAttachment"}
+
+
+def tokens(*parts):
+    """Text with inline variables. parts are strings or references."""
+    s, attachments = "", {}
+    for p in parts:
+        if isinstance(p, str):
+            s += p
+        else:
+            attachments["{%d, 1}" % (len(s.encode("utf-16-le")) // 2)] = p
+            s += OBJ
+    return {"Value": {"string": s, "attachmentsByRange": attachments},
+            "WFSerializationType": "WFTextTokenString"}
+
+
+def dict_field(pairs):
+    items = [{"WFItemType": 0, "WFKey": tokens(k), "WFValue": tokens(*v)} for k, v in pairs]
+    return {"Value": {"WFDictionaryFieldValueItems": items},
+            "WFSerializationType": "WFDictionaryFieldValue"}
+
+
+def template(body, fills):
+    """Serialise a request body, swapping @@NAME@@ sentinels for references.
+
+    A sentinel that is a whole JSON string and whose fill is marked bare
+    (name ends with _NUM) loses its quotes so it lands as a JSON number.
+    """
+    text = json.dumps(body, ensure_ascii=True)
+    text = re.sub(r'"@@(\w+_NUM)@@"', r"@@\1@@", text)
+    parts = []
+    for i, chunk in enumerate(re.split(r"@@(\w+)@@", text)):
+        parts.append(fills[chunk] if i % 2 else chunk)
+    return [p for p in parts if p != ""]
+
+
+class Shortcut:
+    def __init__(self):
+        self.actions = []
+
+    def add(self, identifier, name=None, **params):
+        """Append an action; returns a reference to its output."""
+        u = str(uuid.uuid4()).upper()
+        params["UUID"] = u
+        if name:
+            params["CustomOutputName"] = name
+        self.actions.append({"WFWorkflowActionIdentifier": identifier,
+                             "WFWorkflowActionParameters": params})
+        return ref(u, name or identifier)
+
+    def text(self, name, *parts):
+        return self.add("is.workflow.actions.gettext", name, WFTextActionText=tokens(*parts))
+
+    def clean(self, name, source):
+        return self.add("is.workflow.actions.text.replace", name, WFInput=tokens(source),
+                        WFReplaceTextFind=UNSAFE, WFReplaceTextReplace=" ",
+                        WFReplaceTextRegularExpression=True)
+
+    def value(self, name, source, key, kind="Value"):
+        params = {"WFInput": attach(source), "WFGetDictionaryValueType": kind}
+        if kind == "Value":
+            params["WFDictionaryKey"] = tokens(key) if not isinstance(key, str) else key
+        return self.add("is.workflow.actions.getvalueforkey", name, **params)
+
+    def location(self, stub):
+        if stub:
+            return STUB_LOCATION
+        loc = self.add("is.workflow.actions.getcurrentlocation", "Current Location")
+        return (ref(loc["OutputUUID"], loc["OutputName"], "Latitude"),
+                ref(loc["OutputUUID"], loc["OutputName"], "Longitude"))
+
+    def ask_gemini(self, key, system, input_fills, input_text, lat, lng, model, grounded):
+        """POST to Gemini and return a reference to the JSON object text in the reply."""
+        body = prompts.body(system, input_text, "@@LAT_NUM@@", "@@LNG_NUM@@", model, grounded)
+        fills = dict(input_fills, LAT_NUM=lat, LNG_NUM=lng)
+        request = self.text("Request", *template(body, fills))
+        response = self.add(
+            "is.workflow.actions.downloadurl", "Gemini Response",
+            WFURL=prompts.API_URL, WFHTTPMethod="POST", ShowHeaders=True,
+            WFHTTPHeaders=dict_field([
+                ("x-goog-api-key", [key]),
+                ("Content-Type", ["application/json"]),
+                ("Api-Revision", [prompts.API_REVISION]),
+            ]),
+            WFHTTPBodyType="File", WFRequestVariable=attach(request))
+        # steps[] -> content[] -> text; steps without content (thoughts, tool calls) drop out.
+        steps = self.value("Steps", response, "steps")
+        content = self.value("Content", steps, "content")
+        texts = self.value("Texts", content, "text")
+        reply = self.add("is.workflow.actions.text.combine", "Reply", text=attach(texts),
+                         WFTextSeparator="Custom", WFTextCustomSeparator="")
+        return self.add("is.workflow.actions.text.match", "Food JSON",
+                        WFMatchTextPattern=r"\{[\s\S]*\}", text=tokens(reply)), response
+
+    def log(self, food_json, stub):
+        """Log by JSON (MacroFactor confirms on screen), cache and show what is left."""
+        if stub:
+            summary = self.text("Summary", STUB_SUMMARY)
+        else:
+            summary = self.add(
+                "com.sbs.diet.QuickAddFoodJSONIntent", "Summary",
+                AppIntentDescriptor=dict(MF, AppIntentIdentifier="QuickAddFoodJSONIntent"),
+                confirmParsing=True, json=tokens(food_json))
+        cache = self.text("Cache", "Saved: ", {"Type": "CurrentDate"}, "\n", summary)
+        self.add("is.workflow.actions.documentpicker.save", "Saved File", WFInput=attach(cache),
+                 WFAskWhereToSave=False, WFFileDestinationPath=CACHE_PATH, WFSaveFileOverwrite=True)
+        d = self.add("is.workflow.actions.detect.dictionary", "Summary Dictionary",
+                     WFInput=attach(summary))
+        left = [self.value("%s left" % k, d, "remaining.%s.target" % k)
+                for k in ("energy", "protein", "carbs", "fat")]
+        self.add("is.workflow.actions.showresult",
+                 Text=tokens("Logged. Left today: ", left[0], " kcal, ", left[1], " g protein, ",
+                             left[2], " g carbs, ", left[3], " g fat"))
+
+    def api_key(self):
+        return self.text("Gemini API Key", "")
+
+    def plist(self):
+        return {
+            "WFWorkflowActions": self.actions,
+            "WFWorkflowClientVersion": "3218.0.4.100",
+            "WFWorkflowMinimumClientVersion": 900,
+            "WFWorkflowMinimumClientVersionString": "900",
+            "WFWorkflowHasOutputFallback": False,
+            "WFWorkflowHasShortcutInputVariables": False,
+            "WFWorkflowIcon": {"WFWorkflowIconGlyphNumber": 59735,
+                               "WFWorkflowIconStartColor": 946986751},
+            "WFWorkflowImportQuestions": [{
+                "ActionIndex": 0, "Category": "Parameter", "DefaultValue": "",
+                "ParameterKey": "WFTextActionText",
+                "Text": "Paste your Gemini API key (from Google AI Studio)",
+            }],
+            "WFWorkflowInputContentItemClasses": [],
+            "WFWorkflowOutputContentItemClasses": [],
+            "WFQuickActionSurfaces": [],
+            "WFWorkflowTypes": [],
+        }
+
+
+def log_meal(stub=False, model="gemini-3.8-flash", grounded=True):
+    s = Shortcut()
+    key = s.api_key()
+    if stub:
+        said = s.text("Meal", STUB_MEAL)
+    else:
+        said = s.add("is.workflow.actions.ask", "Meal", WFInputType="Text",
+                     WFAskActionPrompt="What did you eat, and where?")
+    meal = s.clean("Clean Meal", said)
+    lat, lng = s.location(stub)
+    food, _ = s.ask_gemini(key, prompts.LOG_MEAL, {"MEAL": meal}, "@@MEAL@@", lat, lng, model, grounded)
+    s.log(food, stub)
+    return s
+
+
+def what_can_i_eat(stub=False, model="gemini-3.8-flash", grounded=True):
+    s = Shortcut()
+    key = s.api_key()
+    cached = s.add("is.workflow.actions.documentpicker.open", "Cached Summary",
+                   WFGetFilePath=CACHE_PATH, WFFileErrorIfNotFound=False, WFShowFilePicker=False)
+    group = str(uuid.uuid4()).upper()
+    s.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=0,
+          WFCondition=101, WFInput={"Type": "Variable", "Variable": attach(cached)})
+    s.add("is.workflow.actions.alert", WFAlertActionTitle="No targets yet",
+          WFAlertActionMessage="Run Log Meal once first so I know your goals for the day.",
+          WFAlertActionCancelButtonShown=False)
+    s.add("is.workflow.actions.exit")
+    s.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=2)
+    summary = s.clean("Clean Summary", cached)
+    lat, lng = s.location(stub)
+    menu_json, _ = s.ask_gemini(
+        key, prompts.SUGGEST, {"NOW": {"Type": "CurrentDate"}, "SUMMARY": summary},
+        "Now: @@NOW@@. Last summary from my tracker: @@SUMMARY@@", lat, lng, model, grounded)
+    menu = s.add("is.workflow.actions.detect.dictionary", "Menu", WFInput=attach(menu_json))
+    labels = s.value("Labels", menu, None, kind="All Keys")
+    chosen = s.add("is.workflow.actions.choosefromlist", "Chosen", WFInput=attach(labels),
+                   WFChooseFromListActionPrompt="Tap one to log it now, or cancel")
+    food = s.value("Chosen Food", menu, chosen)
+    s.log(food, stub)
+    return s
+
+
+def write(shortcut, name, out_dir):
+    os.makedirs(out_dir, exist_ok=True)
+    unsigned = os.path.join(out_dir, name + ".unsigned.shortcut")
+    signed = os.path.join(out_dir, name + ".shortcut")
+    with open(unsigned, "wb") as f:
+        plistlib.dump(shortcut.plist(), f, fmt=plistlib.FMT_BINARY)
+    result = subprocess.run(["shortcuts", "sign", "--mode", "anyone", "--input", unsigned,
+                             "--output", signed], capture_output=True, text=True)
+    if result.returncode != 0 or not os.path.exists(signed):
+        raise SystemExit("signing %s failed: %s" % (name, result.stderr.strip()))
+    os.remove(unsigned)
+    return signed
+
+
+def main(argv):
+    grounded = "--no-grounding" not in argv
+    model = next((a.split("=", 1)[1] for a in argv if a.startswith("--model=")), "gemini-3.8-flash")
+    dist = os.path.join(HERE, "dist")
+    print(write(log_meal(model=model, grounded=grounded), "Log Meal", dist))
+    print(write(what_can_i_eat(model=model, grounded=grounded), "What Can I Eat", dist))
+    if "--stub" in argv:
+        stub = os.path.join(dist, "stub")
+        print(write(log_meal(True, model, grounded), "MB Test Log Meal", stub))
+        print(write(what_can_i_eat(True, model, grounded), "MB Test What Can I Eat", stub))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
