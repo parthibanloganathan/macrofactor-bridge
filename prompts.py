@@ -67,7 +67,7 @@ SUGGEST = (
 )
 
 
-def body(system, user_input, lat=None, lng=None, model="gemini-3.8-flash", grounded=True):
+def body(system, user_input, lat=None, lng=None, model="gemini-3.5-flash-lite", grounded=True):
     """Request body for the Interactions API."""
     b = {"model": model, "store": False, "system_instruction": system, "input": user_input}
     if grounded:

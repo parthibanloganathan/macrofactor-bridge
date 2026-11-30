@@ -130,24 +130,44 @@ class Shortcut:
                 ("Api-Revision", [prompts.API_REVISION]),
             ]),
             WFHTTPBodyType="File", WFRequestVariable=attach(request))
-        # steps[] -> content[] -> text; steps without content (thoughts, tool calls) drop out.
+        # The answer is the last step (after any thought and tool steps). Shortcuts
+        # returns nothing when asked for a key across a list of dictionaries, so
+        # take that one step and loop over its text blocks explicitly.
         steps = self.value("Steps", response, "steps")
-        content = self.value("Content", steps, "content")
-        texts = self.value("Texts", content, "text")
+        last = self.add("is.workflow.actions.getitemfromlist", "Last Step", WFInput=attach(steps),
+                        WFItemSpecifier="Last Item")
+        content = self.value("Content", last, "content")
+        group = str(uuid.uuid4()).upper()
+        self.add("is.workflow.actions.repeat.each", GroupingIdentifier=group, WFControlFlowMode=0,
+                 WFInput=attach(content))
+        self.value(None, {"Type": "Variable", "VariableName": "Repeat Item"}, "text")
+        texts = self.add("is.workflow.actions.repeat.each", "Repeat Results",
+                         GroupingIdentifier=group, WFControlFlowMode=2)
         reply = self.add("is.workflow.actions.text.combine", "Reply", text=attach(texts),
                          WFTextSeparator="Custom", WFTextCustomSeparator="")
-        return self.add("is.workflow.actions.text.match", "Food JSON",
-                        WFMatchTextPattern=r"\{[\s\S]*\}", text=tokens(reply)), response
+        found = self.add("is.workflow.actions.text.match", "Food JSON",
+                         WFMatchTextPattern=r"\{[\s\S]*\}", text=tokens(reply))
+        # No JSON back (quota error, outage, refusal): say why instead of logging nothing.
+        group = str(uuid.uuid4()).upper()
+        self.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=0,
+                 WFCondition=101, WFInput={"Type": "Variable", "Variable": attach(found)})
+        self.add("is.workflow.actions.showresult",
+                 Text=tokens("Gemini did not return a meal. Its reply:\n", response))
+        self.add("is.workflow.actions.exit")
+        self.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=2)
+        return found, response
 
     def log(self, food_json, stub):
         """Log by JSON (MacroFactor confirms on screen), cache and show what is left."""
-        if stub:
+        # A dictionary picked from the menu becomes JSON text here; plain text passes through.
+        food_text = self.text("Food Text", food_json)
+        if stub:  # no MacroFactor on the Mac
             summary = self.text("Summary", STUB_SUMMARY)
         else:
             summary = self.add(
                 "com.sbs.diet.QuickAddFoodJSONIntent", "Summary",
                 AppIntentDescriptor=dict(MF, AppIntentIdentifier="QuickAddFoodJSONIntent"),
-                confirmParsing=True, json=tokens(food_json))
+                confirmParsing=True, json=tokens(food_text))
         cache = self.text("Cache", "Saved: ", {"Type": "CurrentDate"}, "\n", summary)
         self.add("is.workflow.actions.documentpicker.save", "Saved File", WFInput=attach(cache),
                  WFAskWhereToSave=False, WFFileDestinationPath=CACHE_PATH, WFSaveFileOverwrite=True)
@@ -155,9 +175,11 @@ class Shortcut:
                      WFInput=attach(summary))
         left = [self.value("%s left" % k, d, "remaining.%s.target" % k)
                 for k in ("energy", "protein", "carbs", "fat")]
-        self.add("is.workflow.actions.showresult",
-                 Text=tokens("Logged. Left today: ", left[0], " kcal, ", left[1], " g protein, ",
-                             left[2], " g carbs, ", left[3], " g fat"))
+        shown = ["Logged. Left today: ", left[0], " kcal, ", left[1], " g protein, ",
+                 left[2], " g carbs, ", left[3], " g fat"]
+        if stub:  # also show what would have been logged
+            shown += ["\nFOOD: ", food_text]
+        self.add("is.workflow.actions.showresult", Text=tokens(*shown))
 
     def api_key(self):
         return self.text("Gemini API Key", "")
@@ -184,7 +206,7 @@ class Shortcut:
         }
 
 
-def log_meal(stub=False, model="gemini-3.8-flash", grounded=True):
+def log_meal(stub=False, model="gemini-3.5-flash-lite", grounded=True):
     s = Shortcut()
     key = s.api_key()
     if stub:
@@ -199,7 +221,7 @@ def log_meal(stub=False, model="gemini-3.8-flash", grounded=True):
     return s
 
 
-def what_can_i_eat(stub=False, model="gemini-3.8-flash", grounded=True):
+def what_can_i_eat(stub=False, model="gemini-3.5-flash-lite", grounded=True):
     s = Shortcut()
     key = s.api_key()
     cached = s.add("is.workflow.actions.documentpicker.open", "Cached Summary",
@@ -219,8 +241,11 @@ def what_can_i_eat(stub=False, model="gemini-3.8-flash", grounded=True):
         "Now: @@NOW@@. Last summary from my tracker: @@SUMMARY@@", lat, lng, model, grounded)
     menu = s.add("is.workflow.actions.detect.dictionary", "Menu", WFInput=attach(menu_json))
     labels = s.value("Labels", menu, None, kind="All Keys")
-    chosen = s.add("is.workflow.actions.choosefromlist", "Chosen", WFInput=attach(labels),
-                   WFChooseFromListActionPrompt="Tap one to log it now, or cancel")
+    if stub:  # no one to tap; take the first suggestion
+        chosen = s.add("is.workflow.actions.getitemfromlist", "Chosen", WFInput=attach(labels))
+    else:
+        chosen = s.add("is.workflow.actions.choosefromlist", "Chosen", WFInput=attach(labels),
+                       WFChooseFromListActionPrompt="Tap one to log it now, or cancel")
     food = s.value("Chosen Food", menu, chosen)
     s.log(food, stub)
     return s
@@ -242,7 +267,7 @@ def write(shortcut, name, out_dir):
 
 def main(argv):
     grounded = "--no-grounding" not in argv
-    model = next((a.split("=", 1)[1] for a in argv if a.startswith("--model=")), "gemini-3.8-flash")
+    model = next((a.split("=", 1)[1] for a in argv if a.startswith("--model=")), "gemini-3.5-flash-lite")
     dist = os.path.join(HERE, "dist")
     print(write(log_meal(model=model, grounded=grounded), "Log Meal", dist))
     print(write(what_can_i_eat(model=model, grounded=grounded), "What Can I Eat", dist))

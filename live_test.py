@@ -40,7 +40,7 @@ def call(body, key, tries=4):
 
 def main(argv):
     grounded = "--no-grounding" not in argv
-    model = next((a.split("=", 1)[1] for a in argv if a.startswith("--model=")), "gemini-3.8-flash")
+    model = next((a.split("=", 1)[1] for a in argv if a.startswith("--model=")), "gemini-3.5-flash-lite")
     key = open(KEY_FILE).read().strip()
     failed = False
 
