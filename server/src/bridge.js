@@ -104,7 +104,7 @@ export function normalise(summary, previous) {
   for (const k of MACROS) {
     const eaten = Number(summary?.consumed?.[k]);
     if (!Number.isFinite(eaten)) continue;
-    consumed[k] = eaten;
+    consumed[k] = round(eaten);
     const left = summary?.remaining?.[k];
     const target = Number(left && typeof left === "object" ? left.target : left);
     if (Number.isFinite(target)) targets[k] = round(eaten + target);
