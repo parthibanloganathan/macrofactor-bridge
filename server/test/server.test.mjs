@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import worker, { buildFood, normalise, parseNumber, todayView, TOOLS } from "../src/bridge.js";
+import worker, { barkTarget, buildFood, normalise, parseNumber, todayView, TOOLS } from "../src/bridge.js";
 
 const TOKEN = "t".repeat(32);
 
@@ -196,4 +196,26 @@ test("a sync with nothing sent says Synced, and takes values the Shortcut sends 
   // One unreadable value must not wipe the rest.
   const partial = await (await call(e, `/phone/${TOKEN}/today`, { method: "POST", body: JSON.stringify({ consumed: { energy: "2000", protein: "" }, remaining: {} }) })).json();
   assert.deepEqual(partial.consumed, { energy: 2000, protein: 186.6, carbs: 149.4, fat: 63.8 });
+});
+
+test("Bark: the key is taken from the app's example URL and the tap runs MF Log", async () => {
+  assert.deepEqual(barkTarget(" https://api.day.app/AbC123/Title/Body here?x=1\n"), { endpoint: "https://api.day.app/push", key: "AbC123" });
+  assert.deepEqual(barkTarget("https://api.day.app/AbC123"), { endpoint: "https://api.day.app/push", key: "AbC123" });
+  for (const bad of ["", "not a url", "https://api.day.app/", "https://api.day.app/push"]) assert.equal(barkTarget(bad), null, bad);
+  const realFetch = globalThis.fetch;
+  const sent = [];
+  try {
+    globalThis.fetch = async (url, init) => (sent.push({ url, body: JSON.parse(init.body) }), new Response("{}"));
+    // Bark wins when both are configured.
+    const e = env({ BARK_URL: "https://api.day.app/AbC123/hello", PUSHCUT_WEBHOOK_URL: "https://api.pushcut.io/s/notifications/LogFood" });
+    const ok = await tool(e, "log_food", BOWL);
+    assert.match(ok.data.next_step, /notification was sent/);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].url, "https://api.day.app/push");
+    assert.equal(sent[0].body.device_key, "AbC123");
+    assert.equal(sent[0].body.url, "shortcuts://run-shortcut?name=MF%20Log");
+    assert.equal(sent[0].body.body, "Chicken bowl, Chipotle: 700 kcal, 45P 70C 25F");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

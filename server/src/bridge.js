@@ -191,22 +191,42 @@ export function buildFood(args) {
   return { food };
 }
 
+/** The device key from the URL the Bark app shows, e.g. https://api.day.app/<key>/Title/Body. */
+export function barkTarget(barkUrl) {
+  try {
+    const url = new URL(barkUrl.trim());
+    const key = url.pathname.split("/").filter(Boolean)[0];
+    return key && key !== "push" ? { endpoint: `${url.origin}/push`, key } : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Push a tap-to-log notification through Pushcut. The notification is defined in the
- * Pushcut app with the action "Run Shortcut: MF Log"; this only fills in its text.
+ * Push a tap-to-log notification. Bark (free) opens a link when tapped, here the one that
+ * runs the MF Log shortcut. Pushcut (paid) runs the shortcut set on its notification.
  * (ntfy.sh was tried first and refuses requests from Cloudflare's shared addresses.)
  */
 async function notify(env, food) {
-  if (!env.PUSHCUT_WEBHOOK_URL) return false;
+  const n = food.nutrients;
+  const title = "Tap to log in MacroFactor";
+  const text = `${food.name}: ${n.energy} kcal, ${n.protein}P ${n.carbs}C ${n.fat}F`;
+  const bark = env.BARK_URL ? barkTarget(env.BARK_URL) : null;
+  let target, body;
+  if (bark) {
+    target = bark.endpoint;
+    body = { device_key: bark.key, title, body: text, url: "shortcuts://run-shortcut?name=MF%20Log", group: "MacroFactor" };
+  } else if (env.PUSHCUT_WEBHOOK_URL) {
+    target = env.PUSHCUT_WEBHOOK_URL;
+    body = { title, text };
+  } else {
+    return false;
+  }
   try {
-    const n = food.nutrients;
-    const response = await fetch(env.PUSHCUT_WEBHOOK_URL, {
+    const response = await fetch(target, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        title: "Tap to log in MacroFactor",
-        text: `${food.name}: ${n.energy} kcal, ${n.protein}P ${n.carbs}C ${n.fat}F`,
-      }),
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify(body),
     });
     if (!response.ok) console.log("push refused", response.status, (await response.text()).slice(0, 200));
     return response.ok;
