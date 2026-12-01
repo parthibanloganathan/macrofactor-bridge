@@ -96,16 +96,24 @@ export function localDate(ms, tz) {
 
 const round = (n) => Math.round(n * 10) / 10;
 
+/** Read a number the phone may have formatted for display: "1,922.9", "186 g", "−22.6". */
+export function parseNumber(value) {
+  if (typeof value === "number") return value;
+  if (typeof value !== "string") return NaN;
+  const match = value.replace(/[\u2212\u2013]/g, "-").match(/-?\d[\d,]*(\.\d+)?/);
+  return match ? Number(match[0].replace(/,/g, "")) : NaN;
+}
+
 /** Turn MacroFactor's summary ({consumed, remaining: {k: {target}}}) into consumed + targets. */
 export function normalise(summary, previous) {
   const consumed = {};
   const targets = { ...(previous?.targets || {}) };
   for (const k of MACROS) {
-    const eaten = Number(summary?.consumed?.[k]);
+    const eaten = parseNumber(summary?.consumed?.[k]);
     if (!Number.isFinite(eaten)) continue;
     consumed[k] = round(eaten);
     const left = summary?.remaining?.[k];
-    const target = Number(left && typeof left === "object" ? left.target : left);
+    const target = parseNumber(left && typeof left === "object" ? left.target : left);
     if (Number.isFinite(target)) targets[k] = round(eaten + target);
   }
   return { consumed, targets };
@@ -318,26 +326,34 @@ async function phoneToday(request, url, env, now) {
   if (!summary?.consumed) {
     const consumed = {}, remaining = {};
     for (const k of MACROS) {
-      if (url.searchParams.get(k) !== null) consumed[k] = Number(url.searchParams.get(k));
-      if (url.searchParams.get(`left_${k}`) !== null) remaining[k] = Number(url.searchParams.get(`left_${k}`));
+      if (url.searchParams.get(k) !== null) consumed[k] = url.searchParams.get(k);
+      if (url.searchParams.get(`left_${k}`) !== null) remaining[k] = url.searchParams.get(`left_${k}`);
     }
     summary = Object.keys(consumed).length ? { consumed, remaining } : null;
   }
-  const { consumed, targets } = normalise(summary, previous);
-  if (!Object.keys(consumed).length) {
+  const fresh = normalise(summary, previous);
+  if (!Object.keys(fresh.consumed).length) {
     return json({ ok: false, error: "No consumed numbers found in the body or query", received: text.slice(0, 300) }, 400);
   }
+  // A value the phone could not read keeps what was known earlier the same day, not zero.
+  const sameDay = previous && localDate(previous.saved_at, env.TZ_NAME) === localDate(now, env.TZ_NAME);
+  const consumed = { ...(sameDay ? previous.consumed : {}), ...fresh.consumed };
+  const targets = fresh.targets;
   await save(env, "today", { saved_at: now, consumed, targets });
+  let logged = 0;
   if (url.searchParams.get("logged") === "1") {
-    for (const id of await load(env, "sent", [])) await record(env, id, { status: "logged", logged_at: now });
-    await save(env, "sent", []);
+    const sent = await load(env, "sent", []);
+    for (const id of sent) await record(env, id, { status: "logged", logged_at: now });
+    if (sent.length) await save(env, "sent", []);
+    logged = sent.length;
   }
   const view = todayView({ saved_at: now, consumed, targets }, [], now, env.TZ_NAME);
   const r = view.remaining;
+  const did = logged ? `Logged ${logged} ${logged === 1 ? "meal" : "meals"}.` : "Synced.";
   const left = r.energy === undefined
-    ? "Synced."
-    : `Left today: ${r.energy} kcal, ${r.protein ?? "?"} g protein, ${r.carbs ?? "?"} g carbs, ${r.fat ?? "?"} g fat`;
-  return json({ ok: true, message: left, ...view });
+    ? ""
+    : ` Left today: ${r.energy} kcal, ${r.protein ?? "?"} g protein, ${r.carbs ?? "?"} g carbs, ${r.fat ?? "?"} g fat`;
+  return json({ ok: true, message: did + left, ...view });
 }
 
 // ---- routing -------------------------------------------------------------

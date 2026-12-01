@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import worker, { buildFood, normalise, todayView, TOOLS } from "../src/bridge.js";
+import worker, { buildFood, normalise, parseNumber, todayView, TOOLS } from "../src/bridge.js";
 
 const TOKEN = "t".repeat(32);
 
@@ -123,7 +123,7 @@ test("log, fetch on the phone, post the summary: the entry ends up logged", asyn
   assert.deepEqual((await tool(e, "get_pending_logs")).data.recent.map((h) => h.status), ["sent_to_phone", "sent_to_phone"]);
 
   const posted = await (await call(e, `/phone/${TOKEN}/today?logged=1`, { method: "POST", body: JSON.stringify(SUMMARY) })).json();
-  assert.equal(posted.message, "Left today: 950 kcal, 85 g protein, 90 g carbs, 25 g fat");
+  assert.equal(posted.message, "Logged 2 meals. Left today: 950 kcal, 85 g protein, 90 g carbs, 25 g fat");
   assert.deepEqual((await tool(e, "get_pending_logs")).data.recent.map((h) => h.status), ["logged", "logged"]);
   const after = await tool(e, "get_today");
   assert.deepEqual(after.data.remaining, { energy: 950, protein: 85, carbs: 90, fat: 25 });
@@ -173,4 +173,27 @@ test("a notification is sent when a webhook is set, and failure to send does not
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test("numbers formatted for display are still read", () => {
+  assert.equal(parseNumber("1,922.9"), 1922.9);
+  assert.equal(parseNumber("186 g"), 186);
+  assert.equal(parseNumber("\u221222.6"), -22.6);
+  assert.equal(parseNumber("-16.8"), -16.8);
+  assert.equal(parseNumber(47), 47);
+  assert.ok(Number.isNaN(parseNumber("")));
+  assert.ok(Number.isNaN(parseNumber(null)));
+  assert.ok(Number.isNaN(parseNumber("MacroFactor")));
+});
+
+test("a sync with nothing sent says Synced, and takes values the Shortcut sends as text", async () => {
+  const e = env();
+  const body = { consumed: { energy: "1,922.9", protein: "186.6", carbs: "149.4", fat: "63.8" },
+                 remaining: { energy: "228.1", protein: "\u221222.6", carbs: "115.6", fat: "-16.8" } };
+  const r = await (await call(e, `/phone/${TOKEN}/today?logged=1`, { method: "POST", body: JSON.stringify(body) })).json();
+  assert.equal(r.message, "Synced. Left today: 228.1 kcal, -22.6 g protein, 115.6 g carbs, -16.8 g fat");
+  assert.deepEqual(r.targets, { energy: 2151, protein: 164, carbs: 265, fat: 47 });
+  // One unreadable value must not wipe the rest.
+  const partial = await (await call(e, `/phone/${TOKEN}/today`, { method: "POST", body: JSON.stringify({ consumed: { energy: "2000", protein: "" }, remaining: {} }) })).json();
+  assert.deepEqual(partial.consumed, { energy: 2000, protein: 186.6, carbs: 149.4, fat: 63.8 });
 });

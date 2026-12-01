@@ -129,7 +129,27 @@ class GeneratorTests(unittest.TestCase):
         cleaned = re.sub(pattern, " ", 'the "big" one\\\nwith fries\t')
         json.loads('{"input": "%s"}' % cleaned)
 
-    def test_mf_log_fetches_logs_each_food_and_reports_back(self):
+    def check_refs(self, s):
+        seen = set()
+        for a in s.actions:
+            p = a["WFWorkflowActionParameters"]
+            for u in refs({k: v for k, v in p.items() if k != "UUID"}):
+                self.assertIn(u, seen, a["WFWorkflowActionIdentifier"])
+            seen.add(p["UUID"])
+        plistlib.loads(plistlib.dumps(s.plist(), fmt=plistlib.FMT_BINARY))
+
+    def states(self, s):
+        return [(a["WFWorkflowActionParameters"].get("target", {}).get("value"),
+                 a["WFWorkflowActionParameters"]["calculation"]) for a in s.actions
+                if a["WFWorkflowActionIdentifier"] == "com.sbs.diet.GetNutritionStateAppIntent"]
+
+    def totals_body(self, s):
+        text = next(a["WFWorkflowActionParameters"]["WFTextActionText"]["Value"]["string"]
+                    for a in s.actions
+                    if a["WFWorkflowActionParameters"].get("CustomOutputName") == "Totals")
+        return json.loads(text.replace(gen.OBJ, "1,922.9"))
+
+    def test_mf_log_logs_each_food_then_always_syncs_totals(self):
         s = gen.mf_log("https://w.example/phone/secret")
         ids = [a["WFWorkflowActionIdentifier"] for a in s.actions]
         urls = [a["WFWorkflowActionParameters"]["WFURL"] for a in s.actions
@@ -138,16 +158,32 @@ class GeneratorTests(unittest.TestCase):
                                 "https://w.example/phone/secret/today?logged=1"])
         mf = ids.index("com.sbs.diet.QuickAddFoodJSONIntent")
         repeats = [i for i, x in enumerate(ids) if x == "is.workflow.actions.repeat.each"]
-        self.assertTrue(repeats[0] < mf < repeats[1])
+        ifs = [i for i, x in enumerate(ids) if x == "is.workflow.actions.conditional"]
+        self.assertTrue(ifs[0] < repeats[0] < mf < repeats[1] < ifs[1])
         self.assertIs(s.actions[mf]["WFWorkflowActionParameters"]["confirmParsing"], False)
+        # The sync sits after the If, so it runs even when nothing was queued.
+        self.assertGreater(ids.index("com.sbs.diet.GetNutritionStateAppIntent"), ifs[1])
+        self.assertNotIn("is.workflow.actions.exit", ids)
         self.assertEqual(s.plist()["WFWorkflowImportQuestions"], [])
-        seen = set()
-        for a in s.actions:
-            p = a["WFWorkflowActionParameters"]
-            for u in refs({k: v for k, v in p.items() if k != "UUID"}):
-                self.assertIn(u, seen, a["WFWorkflowActionIdentifier"])
-            seen.add(p["UUID"])
-        plistlib.loads(plistlib.dumps(s.plist(), fmt=plistlib.FMT_BINARY))
+        self.check_refs(s)
+
+    def test_totals_read_four_macros_eaten_and_remaining(self):
+        for s in (gen.mf_log("https://w.example/phone/secret"), gen.mf_sync("https://w.example/phone/secret")):
+            self.assertEqual(self.states(s), [
+                (None, "consumed"), ("p", "consumed"), ("c", "consumed"), ("f", "consumed"),
+                (None, "remainingToTarget"), ("p", "remainingToTarget"),
+                ("c", "remainingToTarget"), ("f", "remainingToTarget")])
+            body = self.totals_body(s)
+            self.assertEqual(sorted(body), ["consumed", "remaining"])
+            for section in body.values():
+                self.assertEqual(section, dict.fromkeys(["energy", "protein", "carbs", "fat"], "1,922.9"))
+            for a in s.actions:  # each reads today's live state, not a previous step's JSON
+                self.assertNotIn("input", a["WFWorkflowActionParameters"])
+            self.check_refs(s)
+
+    def test_mf_sync_is_silent(self):
+        ids = [a["WFWorkflowActionIdentifier"] for a in gen.mf_sync("https://w.example/phone/s").actions]
+        self.assertFalse([i for i in ids if "show" in i or "alert" in i or "QuickAdd" in i])
 
     def test_plist_serialises(self):
         for s in self.all_variants():

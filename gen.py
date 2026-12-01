@@ -254,8 +254,43 @@ def what_can_i_eat(stub=False, model="gemini-3.5-flash-lite", grounded=True):
     return s
 
 
+# MacroFactor's Get Nutrition State action, as read from a Shortcut built on the phone.
+# Calories is the action's default, so it carries no "target" parameter.
+MF_NUTRIENTS = {
+    "energy": None,
+    "protein": ("p", "Protein", "square.grid.3x3.fill"),
+    "carbs": ("c", "Carbs", "laurel.leading"),
+    "fat": ("f", "Fat", "button.roundedtop.horizontal.fill"),
+}
+
+
+def nutrition_state(s, nutrient, calculation):
+    """One number from MacroFactor for today: calculation is consumed or remainingToTarget."""
+    params = {"AppIntentDescriptor": dict(MF, AppIntentIdentifier="GetNutritionStateAppIntent"),
+              "calculation": calculation}
+    if MF_NUTRIENTS[nutrient]:
+        code, title, symbol = MF_NUTRIENTS[nutrient]
+        params["target"] = {"value": code, "identifier": code, "title": {"key": title},
+                            "subtitle": {"key": title}, "symbol": {"systemName": symbol}}
+    return s.add("com.sbs.diet.GetNutritionStateAppIntent", "Consumed or Remaining", **params)
+
+
+def post_totals(s, server):
+    """Read today's eaten and remaining macros from MacroFactor and send them to the server."""
+    parts = ['{"consumed":{']
+    for section, calculation in (("consumed", "consumed"), ("remaining", "remainingToTarget")):
+        for i, nutrient in enumerate(MF_NUTRIENTS):
+            # Sent as text: the server reads numbers however the phone formats them.
+            parts += ['%s"%s":"' % ("," if i else "", nutrient),
+                      nutrition_state(s, nutrient, calculation), '"']
+        parts.append('},"remaining":{' if section == "consumed" else "}}")
+    totals = s.text("Totals", *parts)
+    return s.add("is.workflow.actions.downloadurl", "Server Reply", WFURL=server + "/today?logged=1",
+                 WFHTTPMethod="POST", WFHTTPBodyType="File", WFRequestVariable=attach(totals))
+
+
 def mf_log(server):
-    """Fetch meals queued by the MCP server, log each in MacroFactor, report the day back.
+    """Log every meal queued by the MCP server in MacroFactor, then sync the day's totals.
 
     server is the Worker's phone URL including the secret, e.g.
     https://name.account.workers.dev/phone/<token>
@@ -266,25 +301,25 @@ def mf_log(server):
     foods = s.value("Foods", pending, "foods")
     group = str(uuid.uuid4()).upper()
     s.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=0,
-          WFCondition=101, WFInput={"Type": "Variable", "Variable": attach(foods)})
-    s.add("is.workflow.actions.showresult", Text=tokens("Nothing is waiting to be logged."))
-    s.add("is.workflow.actions.exit")
-    s.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=2)
-    group = str(uuid.uuid4()).upper()
-    s.add("is.workflow.actions.repeat.each", GroupingIdentifier=group, WFControlFlowMode=0,
+          WFCondition=100, WFInput={"Type": "Variable", "Variable": attach(foods)})
+    loop = str(uuid.uuid4()).upper()
+    s.add("is.workflow.actions.repeat.each", GroupingIdentifier=loop, WFControlFlowMode=0,
           WFInput=attach(foods))
     # The server sends each food as JSON text, so it reaches MacroFactor untouched.
     s.add("com.sbs.diet.QuickAddFoodJSONIntent", "Summary",
           AppIntentDescriptor=dict(MF, AppIntentIdentifier="QuickAddFoodJSONIntent"),
           confirmParsing=False, json=tokens({"Type": "Variable", "VariableName": "Repeat Item"}))
-    summaries = s.add("is.workflow.actions.repeat.each", "Repeat Results",
-                      GroupingIdentifier=group, WFControlFlowMode=2)
-    last = s.add("is.workflow.actions.getitemfromlist", "Last Summary", WFInput=attach(summaries),
-                 WFItemSpecifier="Last Item")
-    reply = s.add("is.workflow.actions.downloadurl", "Server Reply", WFURL=server + "/today?logged=1",
-                  WFHTTPMethod="POST", WFHTTPBodyType="File", WFRequestVariable=attach(last))
-    message = s.value("Message", reply, "message")
-    s.add("is.workflow.actions.showresult", Text=tokens("Logged. ", message))
+    s.add("is.workflow.actions.repeat.each", GroupingIdentifier=loop, WFControlFlowMode=2)
+    s.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=2)
+    reply = post_totals(s, server)
+    s.add("is.workflow.actions.showresult", Text=tokens(s.value("Message", reply, "message")))
+    return s
+
+
+def mf_sync(server):
+    """Send today's totals to the server and show nothing: for the app-close automation."""
+    s = Shortcut(ask_for_key=False)
+    post_totals(s, server)
     return s
 
 
@@ -309,6 +344,7 @@ def main(argv):
     server = next((a.split("=", 1)[1] for a in argv if a.startswith("--server=")), None)
     if server:  # the MCP route needs only this one Shortcut
         print(write(mf_log(server.rstrip("/")), "MF Log", dist))
+        print(write(mf_sync(server.rstrip("/")), "MF Sync", dist))
         return
     print(write(log_meal(model=model, grounded=grounded), "Log Meal", dist))
     print(write(what_can_i_eat(model=model, grounded=grounded), "What Can I Eat", dist))
