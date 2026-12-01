@@ -194,12 +194,17 @@ async function notify(env, food) {
         Title: "Tap to log in MacroFactor",
         Click: `shortcuts://run-shortcut?name=${encodeURIComponent(SHORTCUT_NAME)}`,
         Tags: "fork_and_knife",
+        // An account token gives this server its own quota; without one ntfy counts
+        // messages per sender address, and Workers share addresses with everyone.
+        ...(env.NTFY_TOKEN ? { Authorization: `Bearer ${env.NTFY_TOKEN}` } : {}),
       },
       // Headers must be ASCII, so the dish name travels in the body.
       body: `${food.name}: ${n.energy} kcal, ${n.protein}P ${n.carbs}C ${n.fat}F`,
     });
+    if (!response.ok) console.log("ntfy refused", response.status, (await response.text()).slice(0, 200));
     return response.ok;
-  } catch {
+  } catch (error) {
+    console.log("ntfy failed", String(error));
     return false;
   }
 }

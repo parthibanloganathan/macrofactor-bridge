@@ -161,6 +161,9 @@ test("a notification is sent when a topic is set, and failure to send does not f
     assert.match(ok.data.next_step, /notification was sent/);
     assert.equal(sent[0].url, "https://ntfy.sh/topic123");
     assert.equal(sent[0].init.headers.Click, "shortcuts://run-shortcut?name=MF%20Log");
+    assert.equal(sent[0].init.headers.Authorization, undefined);
+    await tool(env({ NTFY_TOPIC: "topic123", NTFY_TOKEN: "tk_abc" }), "log_food", BOWL);
+    assert.equal(sent[1].init.headers.Authorization, "Bearer tk_abc");
     assert.ok(Object.values(sent[0].init.headers).every((v) => /^[\x20-\x7e]*$/.test(v)));
     globalThis.fetch = async () => { throw new Error("offline"); };
     const down = await tool(env({ NTFY_TOPIC: "topic123" }), "log_food", BOWL);
