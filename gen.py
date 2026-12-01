@@ -4,6 +4,8 @@
     python3 gen.py            # writes signed files to dist/
     python3 gen.py --stub     # also writes Mac-testable variants (no MacroFactor,
                               # no prompts, fixed location) to dist/stub/
+    python3 gen.py --server=https://<worker>/phone/<token>
+                              # writes dist/MF Log.shortcut for the MCP server instead
 """
 import json
 import os
@@ -82,8 +84,9 @@ def template(body, fills):
 
 
 class Shortcut:
-    def __init__(self):
+    def __init__(self, ask_for_key=True):
         self.actions = []
+        self.ask_for_key = ask_for_key
 
     def add(self, identifier, name=None, **params):
         """Append an action; returns a reference to its output."""
@@ -198,7 +201,7 @@ class Shortcut:
                 "ActionIndex": 0, "Category": "Parameter", "DefaultValue": "",
                 "ParameterKey": "WFTextActionText",
                 "Text": "Paste your Gemini API key (from Google AI Studio)",
-            }],
+            }] if self.ask_for_key else [],
             "WFWorkflowInputContentItemClasses": [],
             "WFWorkflowOutputContentItemClasses": [],
             "WFQuickActionSurfaces": [],
@@ -251,6 +254,40 @@ def what_can_i_eat(stub=False, model="gemini-3.5-flash-lite", grounded=True):
     return s
 
 
+def mf_log(server):
+    """Fetch meals queued by the MCP server, log each in MacroFactor, report the day back.
+
+    server is the Worker's phone URL including the secret, e.g.
+    https://name.account.workers.dev/phone/<token>
+    """
+    s = Shortcut(ask_for_key=False)
+    pending = s.add("is.workflow.actions.downloadurl", "Pending", WFURL=server + "/pending",
+                    WFHTTPMethod="GET")
+    foods = s.value("Foods", pending, "foods")
+    group = str(uuid.uuid4()).upper()
+    s.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=0,
+          WFCondition=101, WFInput={"Type": "Variable", "Variable": attach(foods)})
+    s.add("is.workflow.actions.showresult", Text=tokens("Nothing is waiting to be logged."))
+    s.add("is.workflow.actions.exit")
+    s.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=2)
+    group = str(uuid.uuid4()).upper()
+    s.add("is.workflow.actions.repeat.each", GroupingIdentifier=group, WFControlFlowMode=0,
+          WFInput=attach(foods))
+    # The server sends each food as JSON text, so it reaches MacroFactor untouched.
+    s.add("com.sbs.diet.QuickAddFoodJSONIntent", "Summary",
+          AppIntentDescriptor=dict(MF, AppIntentIdentifier="QuickAddFoodJSONIntent"),
+          confirmParsing=False, json=tokens({"Type": "Variable", "VariableName": "Repeat Item"}))
+    summaries = s.add("is.workflow.actions.repeat.each", "Repeat Results",
+                      GroupingIdentifier=group, WFControlFlowMode=2)
+    last = s.add("is.workflow.actions.getitemfromlist", "Last Summary", WFInput=attach(summaries),
+                 WFItemSpecifier="Last Item")
+    reply = s.add("is.workflow.actions.downloadurl", "Server Reply", WFURL=server + "/today?logged=1",
+                  WFHTTPMethod="POST", WFHTTPBodyType="File", WFRequestVariable=attach(last))
+    message = s.value("Message", reply, "message")
+    s.add("is.workflow.actions.showresult", Text=tokens("Logged. ", message))
+    return s
+
+
 def write(shortcut, name, out_dir):
     os.makedirs(out_dir, exist_ok=True)
     unsigned = os.path.join(out_dir, name + ".unsigned.shortcut")
@@ -269,6 +306,10 @@ def main(argv):
     grounded = "--no-grounding" not in argv
     model = next((a.split("=", 1)[1] for a in argv if a.startswith("--model=")), "gemini-3.5-flash-lite")
     dist = os.path.join(HERE, "dist")
+    server = next((a.split("=", 1)[1] for a in argv if a.startswith("--server=")), None)
+    if server:  # the MCP route needs only this one Shortcut
+        print(write(mf_log(server.rstrip("/")), "MF Log", dist))
+        return
     print(write(log_meal(model=model, grounded=grounded), "Log Meal", dist))
     print(write(what_can_i_eat(model=model, grounded=grounded), "What Can I Eat", dist))
     if "--stub" in argv:

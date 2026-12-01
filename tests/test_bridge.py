@@ -129,6 +129,26 @@ class GeneratorTests(unittest.TestCase):
         cleaned = re.sub(pattern, " ", 'the "big" one\\\nwith fries\t')
         json.loads('{"input": "%s"}' % cleaned)
 
+    def test_mf_log_fetches_logs_each_food_and_reports_back(self):
+        s = gen.mf_log("https://w.example/phone/secret")
+        ids = [a["WFWorkflowActionIdentifier"] for a in s.actions]
+        urls = [a["WFWorkflowActionParameters"]["WFURL"] for a in s.actions
+                if a["WFWorkflowActionIdentifier"] == "is.workflow.actions.downloadurl"]
+        self.assertEqual(urls, ["https://w.example/phone/secret/pending",
+                                "https://w.example/phone/secret/today?logged=1"])
+        mf = ids.index("com.sbs.diet.QuickAddFoodJSONIntent")
+        repeats = [i for i, x in enumerate(ids) if x == "is.workflow.actions.repeat.each"]
+        self.assertTrue(repeats[0] < mf < repeats[1])
+        self.assertIs(s.actions[mf]["WFWorkflowActionParameters"]["confirmParsing"], False)
+        self.assertEqual(s.plist()["WFWorkflowImportQuestions"], [])
+        seen = set()
+        for a in s.actions:
+            p = a["WFWorkflowActionParameters"]
+            for u in refs({k: v for k, v in p.items() if k != "UUID"}):
+                self.assertIn(u, seen, a["WFWorkflowActionIdentifier"])
+            seen.add(p["UUID"])
+        plistlib.loads(plistlib.dumps(s.plist(), fmt=plistlib.FMT_BINARY))
+
     def test_plist_serialises(self):
         for s in self.all_variants():
             plistlib.loads(plistlib.dumps(s.plist(), fmt=plistlib.FMT_BINARY))
