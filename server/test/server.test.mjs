@@ -152,23 +152,24 @@ test("cancel removes one queued meal or all of them", async () => {
   assert.equal((await (await call(e, `/phone/${TOKEN}/pending`)).json()).count, 0);
 });
 
-test("a notification is sent when a topic is set, and failure to send does not fail the log", async () => {
+test("a notification is sent when a webhook is set, and failure to send does not fail the log", async () => {
   const realFetch = globalThis.fetch;
   const sent = [];
+  const hook = "https://api.pushcut.io/secret/notifications/LogFood";
   try {
     globalThis.fetch = async (url, init) => (sent.push({ url, init }), new Response("ok"));
-    const ok = await tool(env({ NTFY_TOPIC: "topic123" }), "log_food", { ...BOWL, name: "Phở, Café" });
+    const ok = await tool(env({ PUSHCUT_WEBHOOK_URL: hook }), "log_food", { ...BOWL, name: "Phở, Café" });
     assert.match(ok.data.next_step, /notification was sent/);
-    assert.equal(sent[0].url, "https://ntfy.sh/topic123");
-    assert.equal(sent[0].init.headers.Click, "shortcuts://run-shortcut?name=MF%20Log");
-    assert.equal(sent[0].init.headers.Authorization, undefined);
-    await tool(env({ NTFY_TOPIC: "topic123", NTFY_TOKEN: "tk_abc" }), "log_food", BOWL);
-    assert.equal(sent[1].init.headers.Authorization, "Bearer tk_abc");
-    assert.ok(Object.values(sent[0].init.headers).every((v) => /^[\x20-\x7e]*$/.test(v)));
-    globalThis.fetch = async () => { throw new Error("offline"); };
-    const down = await tool(env({ NTFY_TOPIC: "topic123" }), "log_food", BOWL);
-    assert.equal(down.data.status, "queued");
-    assert.match(down.data.next_step, /run the 'MF Log' shortcut/);
+    assert.equal(sent[0].url, hook);
+    assert.deepEqual(JSON.parse(sent[0].init.body), {
+      title: "Tap to log in MacroFactor", text: "Phở, Café: 700 kcal, 45P 70C 25F",
+    });
+    for (const broken of [async () => { throw new Error("offline"); }, async () => new Response("no", { status: 429 })]) {
+      globalThis.fetch = broken;
+      const down = await tool(env({ PUSHCUT_WEBHOOK_URL: hook }), "log_food", BOWL);
+      assert.equal(down.data.status, "queued");
+      assert.match(down.data.next_step, /run the 'MF Log' shortcut/);
+    }
   } finally {
     globalThis.fetch = realFetch;
   }

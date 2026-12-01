@@ -7,7 +7,6 @@ const MACROS = ["energy", "protein", "carbs", "fat"];
 const SOURCE = "macro-bridge";
 const QUEUE_LIMIT = 20;
 const HISTORY_LIMIT = 30;
-export const SHORTCUT_NAME = "MF Log";
 
 export const ICONS = [
   "foodDefault", "burgerCheesePattyLettuceTomato", "burritoEnchiladaRollBrown",
@@ -184,27 +183,27 @@ export function buildFood(args) {
   return { food };
 }
 
+/**
+ * Push a tap-to-log notification through Pushcut. The notification is defined in the
+ * Pushcut app with the action "Run Shortcut: MF Log"; this only fills in its text.
+ * (ntfy.sh was tried first and refuses requests from Cloudflare's shared addresses.)
+ */
 async function notify(env, food) {
-  if (!env.NTFY_TOPIC) return false;
+  if (!env.PUSHCUT_WEBHOOK_URL) return false;
   try {
     const n = food.nutrients;
-    const response = await fetch(`https://ntfy.sh/${env.NTFY_TOPIC}`, {
+    const response = await fetch(env.PUSHCUT_WEBHOOK_URL, {
       method: "POST",
-      headers: {
-        Title: "Tap to log in MacroFactor",
-        Click: `shortcuts://run-shortcut?name=${encodeURIComponent(SHORTCUT_NAME)}`,
-        Tags: "fork_and_knife",
-        // An account token gives this server its own quota; without one ntfy counts
-        // messages per sender address, and Workers share addresses with everyone.
-        ...(env.NTFY_TOKEN ? { Authorization: `Bearer ${env.NTFY_TOKEN}` } : {}),
-      },
-      // Headers must be ASCII, so the dish name travels in the body.
-      body: `${food.name}: ${n.energy} kcal, ${n.protein}P ${n.carbs}C ${n.fat}F`,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "Tap to log in MacroFactor",
+        text: `${food.name}: ${n.energy} kcal, ${n.protein}P ${n.carbs}C ${n.fat}F`,
+      }),
     });
-    if (!response.ok) console.log("ntfy refused", response.status, (await response.text()).slice(0, 200));
+    if (!response.ok) console.log("push refused", response.status, (await response.text()).slice(0, 200));
     return response.ok;
   } catch (error) {
-    console.log("ntfy failed", String(error));
+    console.log("push failed", String(error));
     return false;
   }
 }
