@@ -1,0 +1,134 @@
+# MacroFactor Bridge
+
+Talk to the Gemini app about food and have it land in [MacroFactor](https://macrofactorapp.com): "I had the chicken pita at Miznon, log it", "what do I have left today?", "what can I get near me that fits?".
+
+MacroFactor has no public API, so this bridge uses the two official doors it does have: its Apple Shortcuts actions. A small MCP server gives Gemini tools to call, and an iPhone Shortcut carries data between the server and MacroFactor.
+
+Not affiliated with MacroFactor or Stronger By Science. You need your own MacroFactor subscription.
+
+## How it works
+
+```
+ Gemini app ──MCP──▶ Cloudflare Worker ◀──HTTPS── "MF Log" Shortcut ──▶ MacroFactor
+ (estimates the       (queue of meals,             (on your iPhone)      Log by JSON
+  meal, calls tools)   today's totals)                                   Get Nutrition State
+                              │
+                              └── optional push (Bark) ──▶ tap the notification to run MF Log
+```
+
+- **Logging.** Gemini estimates calories and macros and calls `log_food`. The server queues the entry. When you run **MF Log** on the phone (home-screen icon or notification tap), it fetches everything queued and logs each entry with MacroFactor's `Log by JSON` action.
+- **Reading.** Every MF Log run, and a silent **MF Sync** run whenever you close MacroFactor, reads today's eaten and remaining calories, protein, carbs and fat with MacroFactor's `Get Nutrition State` action and posts them to the server. Gemini reads them with `get_today`.
+
+### Tools Gemini gets
+
+| Tool | What it does |
+|---|---|
+| `get_today` | Eaten, remaining and targets for today, how fresh they are, and anything queued |
+| `log_food` | Queue one meal (name, kcal, protein, carbs, fat, optional icon and notes) |
+| `get_pending_logs` | What is queued, plus recent history with each entry's status |
+| `cancel_pending_log` | Remove a queued meal before the phone fetches it |
+
+## What you need
+
+- An iPhone with MacroFactor and the Shortcuts app
+- A Mac (the Shortcut files are signed with the macOS `shortcuts` command) with Python 3.9+ and Node 20+
+- A free Cloudflare account
+- A Gemini plan that allows custom MCP connectors (Google AI Pro or Ultra at the time of writing), or any other MCP client that takes a remote server URL
+- Optional: the free [Bark](https://apps.apple.com/app/bark-custom-notifications/id1403753865) app for tap-to-log notifications
+
+## Setup
+
+### 1. Deploy the server
+
+```bash
+cd server
+npm install
+npx wrangler login
+npx wrangler kv namespace create MF      # prints an id
+```
+
+Put that id in `server/wrangler.toml` under `[[kv_namespaces]]`, and set `TZ_NAME` to your IANA timezone (it decides when "today" rolls over). Then:
+
+```bash
+mkdir -p ~/.config/macro-bridge
+python3 -c "import secrets; print(secrets.token_urlsafe(32))" > ~/.config/macro-bridge/server_token
+chmod 600 ~/.config/macro-bridge/server_token
+
+npx wrangler deploy                      # prints https://macrofactor-bridge.<you>.workers.dev
+npx wrangler secret put TOKEN < ~/.config/macro-bridge/server_token
+```
+
+The token is the only access control. It sits in the URL path, so anyone holding the full URL can read your totals and queue food. Treat the URLs below like passwords.
+
+### 2. Build and install the Shortcuts
+
+```bash
+cd ..
+python3 gen.py --server=https://macrofactor-bridge.<you>.workers.dev/phone/$(cat ~/.config/macro-bridge/server_token)
+```
+
+This writes `dist/MF Log.shortcut` and `dist/MF Sync.shortcut` with your server URL baked in (`dist/` is git-ignored for that reason). AirDrop both to the iPhone and add them. Keep the name **MF Log**; the notification link depends on it. Add MF Log to the home screen: long-press it in Shortcuts → Add to Home Screen.
+
+### 3. Connect Gemini
+
+In gemini.google.com: Settings → Connectors → **+ Custom**, and paste
+
+```
+https://macrofactor-bridge.<you>.workers.dev/mcp/<your token>
+```
+
+Run MF Log once so the server has your targets, then ask Gemini what you have left today.
+
+### 4. Sync automatically when you close MacroFactor
+
+Personal automations cannot be installed from a file, so set this one up by hand: Shortcuts → Automation → **+** → App → MacroFactor → **Is Closed** → Run Immediately → Run Shortcut → **MF Sync**.
+
+### 5. Optional: tap-to-log notifications
+
+Install Bark, copy one of the example URLs it shows (`https://api.day.app/<key>/...`), then:
+
+```bash
+cd server
+pbpaste | npx wrangler secret put BARK_URL
+```
+
+Each `log_food` now sends a notification; tapping it runs MF Log.
+
+Notes from trying the alternatives:
+
+- **ntfy.sh** refuses requests from Cloudflare Workers. It rate-limits by sender address, and Workers share addresses, so both the anonymous quota and token auth fail.
+- **Pushcut** works (`PUSHCUT_WEBHOOK_URL` is still supported) but only delivers webhook notifications on its paid plan.
+
+## Using it
+
+- "I had a chicken burrito bowl at Chipotle with rice and black beans. Log it." → Gemini estimates and queues it → tap the notification or the MF Log icon.
+- Queue several meals and one MF Log run logs them all.
+- "What do I have left today?" / "What can I order near me that fits?"
+
+## Limits
+
+- Entries are logged at the moment MF Log runs. MacroFactor's action cannot backdate.
+- MF Log logs without MacroFactor's confirm screen; you have already seen the numbers in the chat. Delete a wrong entry in the app.
+- Gemini sees totals as of the last MF Log or MF Sync run. `get_today` reports how old they are.
+- Targets are derived as eaten + remaining-to-goal. If the last sync was on an earlier day, today is shown as nothing eaten against that day's targets.
+- The estimates are the model's. Published restaurant nutrition is used when the model finds it; otherwise it is a judgment call.
+- MacroFactor's private backend is deliberately not used. It has been closed to third-party clients since May 2026, and using it would break their terms.
+
+## Development
+
+```bash
+python3 -m unittest discover -s tests    # Shortcut generator and food validator
+cd server && npm test                    # MCP server
+```
+
+- `server/src/bridge.js` is the whole server: a stateless MCP endpoint (JSON-RPC over HTTP, no SDK) plus `/phone/<token>/pending` and `/phone/<token>/today`. State lives in one KV namespace.
+- `gen.py` writes Shortcuts as property lists and signs them. The MacroFactor action parameters were read from MacroFactor's [published spec](https://github.com/MacroFactor/apple-shortcuts) and from a Shortcut built on the phone.
+
+### No-server variant
+
+The first version of this project needed no server: two Shortcuts (`Log Meal`, `What Can I Eat`) that call the Gemini API directly with Google Maps grounding. They still build with `python3 gen.py` (no `--server`) and need a Gemini API key with billing enabled. `prompts.py`, `validate.py` and `live_test.py` belong to that variant. It was tested against the live API but never end to end on a phone.
+
+## Credits
+
+- [MacroFactor/apple-shortcuts](https://github.com/MacroFactor/apple-shortcuts) for the `Log by JSON` spec.
+- [chaotix345/macrofactor-mcp](https://github.com/chaotix345/macrofactor-mcp) for showing that the Shortcuts route works as an MCP write path and that `Get Nutrition State` exists.
