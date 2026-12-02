@@ -224,3 +224,16 @@ test("read tools are annotated read-only so clients can skip their confirmation 
   const readOnly = Object.fromEntries(TOOLS.map((t) => [t.name, t.annotations.readOnlyHint]));
   assert.deepEqual(readOnly, { get_today: true, log_food: false, get_pending_logs: true, cancel_pending_log: false });
 });
+
+test("a push that fails once is retried", async () => {
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  try {
+    globalThis.fetch = async () => (++calls === 1 ? new Response("busy", { status: 503 }) : new Response("{}"));
+    const ok = await tool(env({ BARK_URL: "https://api.day.app/AbC123" }), "log_food", BOWL);
+    assert.match(ok.data.next_step, /notification was sent/);
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

@@ -231,18 +231,24 @@ async function notify(env, food) {
   } else {
     return false;
   }
-  try {
-    const response = await fetch(target, {
-      method: "POST",
-      headers: { "Content-Type": "application/json; charset=utf-8" },
-      body: JSON.stringify(body),
-    });
-    if (!response.ok) console.log("push refused", response.status, (await response.text()).slice(0, 200));
-    return response.ok;
-  } catch (error) {
-    console.log("push failed", String(error));
-    return false;
+  // One retry: a single dropped request should not cost the user their notification.
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const response = await fetch(target, {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify(body),
+      });
+      if (response.ok) {
+        console.log("push sent", food.name);
+        return true;
+      }
+      console.log("push refused", attempt, response.status, (await response.text()).slice(0, 200));
+    } catch (error) {
+      console.log("push failed", attempt, String(error));
+    }
   }
+  return false;
 }
 
 async function callTool(name, args, env, now) {
