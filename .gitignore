@@ -3,4 +3,3 @@ __pycache__/
 *.pyc
 .gstack/
 .DS_Store
-blog-post.md
