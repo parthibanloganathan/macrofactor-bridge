@@ -81,7 +81,17 @@ Run MF Log once so the server has your targets, then ask Gemini what you have le
 
 ### 4. Sync automatically when you close MacroFactor
 
-Personal automations cannot be installed from a file, so set this one up by hand: Shortcuts → Automation → **+** → App → MacroFactor → **Is Closed** → Run Immediately → Run Shortcut → **MF Sync**.
+Installing MF Sync is not enough on its own. MF Sync is the Shortcut that reads your totals and sends them to the server; it only runs when something starts it. Personal automations cannot be installed from a file, so add the trigger by hand:
+
+1. Open Shortcuts and go to **Automation**. On older iOS versions it is a tab at the bottom. On newer ones, tap the back arrow at the top left of "All Shortcuts" to reach the main list, then Automation.
+2. Tap **+** → **App** → choose **MacroFactor**.
+3. Tick **Is Closed** and untick **Is Opened** (Opened is the default).
+4. Choose **Run Immediately**, not Run After Confirmation.
+5. Pick **MF Sync** as the shortcut to run.
+
+To check it, change something in MacroFactor, leave the app, and ask Gemini what you have left. `get_today` should report totals a few seconds old.
+
+Without this automation, totals still reach the server after every MF Log run, but changes you make directly in MacroFactor (logging by hand, deleting an entry) do not reach Gemini until the next MF Log run.
 
 ### 5. Optional: tap-to-log notifications
 
