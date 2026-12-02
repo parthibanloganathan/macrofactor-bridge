@@ -219,3 +219,8 @@ test("Bark: the key is taken from the app's example URL and the tap runs MF Log"
     globalThis.fetch = realFetch;
   }
 });
+
+test("read tools are annotated read-only so clients can skip their confirmation prompt", () => {
+  const readOnly = Object.fromEntries(TOOLS.map((t) => [t.name, t.annotations.readOnlyHint]));
+  assert.deepEqual(readOnly, { get_today: true, log_food: false, get_pending_logs: true, cancel_pending_log: false });
+});

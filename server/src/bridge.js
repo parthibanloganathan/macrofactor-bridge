@@ -35,6 +35,8 @@ const number = (description) => ({ type: "number", minimum: 0, description });
 export const TOOLS = [
   {
     name: "get_today",
+    title: "Today's nutrition",
+    annotations: { readOnlyHint: true, openWorldHint: false },
     description:
       "What the user has eaten today and what is left against their MacroFactor targets " +
       "(kcal and grams of protein, carbs, fat), how fresh those numbers are, and any meals " +
@@ -43,6 +45,9 @@ export const TOOLS = [
   },
   {
     name: "log_food",
+    title: "Queue a meal",
+    // Adds to a queue the user empties by hand; nothing is overwritten or removed.
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     description:
       "Queue one meal for MacroFactor with nutrition you estimated for the amount actually " +
       "eaten. Sum several dishes into one entry. It is logged when the user runs the " +
@@ -63,6 +68,8 @@ export const TOOLS = [
   },
   {
     name: "get_pending_logs",
+    title: "Pending food logs",
+    annotations: { readOnlyHint: true, openWorldHint: false },
     description:
       "Meals queued and not yet fetched by the phone, plus recent history with each entry's " +
       "status: queued, sent_to_phone, logged or cancelled.",
@@ -70,6 +77,8 @@ export const TOOLS = [
   },
   {
     name: "cancel_pending_log",
+    title: "Cancel a queued meal",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     description: "Remove a queued meal before the phone fetches it. Omit id to cancel all queued meals.",
     inputSchema: { type: "object", properties: { id: { type: "string", description: "id from log_food" } } },
   },
