@@ -38,6 +38,18 @@ Not affiliated with MacroFactor or Stronger By Science. You need your own MacroF
 
 ## Setup
 
+### Setting it up with a coding agent
+
+You can hand this README to a coding agent on your Mac. It can do the terminal work: install, create the storage, deploy, set the secrets, build the Shortcut files, and run the check in step 1. These parts need you:
+
+- `npx wrangler login` opens a browser for you to approve.
+- Getting the two Shortcut files onto the iPhone and adding them (step 2), and tapping Allow the first time each one runs.
+- Pasting the connector URL into Gemini (step 3).
+- Creating the automation on the iPhone (step 4).
+- Installing Bark and copying its URL (step 5).
+
+Tell the agent to keep the token and the Bark URL out of the chat and out of git. The commands below read them from a file or the clipboard for that reason.
+
 ### 1. Deploy the server
 
 ```bash
@@ -47,7 +59,7 @@ npx wrangler login
 npx wrangler kv namespace create MF      # prints an id
 ```
 
-Put that id in `server/wrangler.toml` under `[[kv_namespaces]]`, and set `TZ_NAME` to your IANA timezone (it decides when "today" rolls over). Then:
+`server/wrangler.toml` ships with the author's storage id, which will not work on your account. Replace the `id` value on the existing `[[kv_namespaces]]` entry with the one just printed. If wrangler offers to add the entry to the config for you, say no; a second `MF` entry breaks the deploy. Also set `TZ_NAME` to your IANA timezone (it decides when "today" rolls over). Then:
 
 ```bash
 mkdir -p ~/.config/macro-bridge
@@ -57,6 +69,18 @@ chmod 600 ~/.config/macro-bridge/server_token
 npx wrangler deploy                      # prints https://macrofactor-bridge.<you>.workers.dev
 npx wrangler secret put TOKEN < ~/.config/macro-bridge/server_token
 ```
+
+If this is your first Worker, `wrangler deploy` asks you to pick a `workers.dev` subdomain. That is the `<you>` in the URLs below.
+
+Check it. Wait a few seconds after setting the secret, then:
+
+```bash
+curl -s -X POST "https://macrofactor-bridge.<you>.workers.dev/mcp/$(cat ~/.config/macro-bridge/server_token)" \
+  -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+It should print JSON naming four tools. A 404 means the token in the URL does not match the `TOKEN` secret, or the secret has not taken effect yet.
 
 The token is the only access control. It sits in the URL path, so anyone holding the full URL can read your totals and queue food. Treat the URLs below like passwords.
 
@@ -68,6 +92,10 @@ python3 gen.py --server=https://macrofactor-bridge.<you>.workers.dev/phone/$(cat
 ```
 
 This writes `dist/MF Log.shortcut` and `dist/MF Sync.shortcut` with your server URL baked in (`dist/` is git-ignored for that reason). AirDrop both to the iPhone and add them. Keep the name **MF Log**; the notification link depends on it. Add MF Log to the home screen: long-press it in Shortcuts → Add to Home Screen.
+
+The first time each Shortcut runs, iOS asks whether it may contact your server and use MacroFactor. Choose Always Allow so the background sync is not interrupted by the question.
+
+If you redeploy under a different URL or change the token, run `gen.py` again and replace both Shortcuts on the phone.
 
 ### 3. Connect Gemini
 
@@ -119,6 +147,7 @@ Notes from trying the alternatives:
 
 - Entries are logged at the moment MF Log runs. MacroFactor's action cannot backdate.
 - MF Log logs without MacroFactor's confirm screen; you have already seen the numbers in the chat. Delete a wrong entry in the app.
+- Gemini asks you to allow a tool call before it runs. We found no setting in the Gemini app to turn that off.
 - Gemini sees totals as of the last MF Log or MF Sync run. `get_today` reports how old they are.
 - Targets are derived as eaten + remaining-to-goal. If the last sync was on an earlier day, today is shown as nothing eaten against that day's targets.
 - The estimates are the model's. Published restaurant nutrition is used when the model finds it; otherwise it is a judgment call.
@@ -131,6 +160,7 @@ python3 -m unittest discover -s tests    # Shortcut generator and food validator
 cd server && npm test                    # MCP server
 ```
 
+- To test a deployed server from a script, send a normal `User-Agent`. Cloudflare rejects Python's default one (`Python-urllib`) with error 1010 before the request reaches the Worker. `curl` is fine.
 - `server/src/bridge.js` is the whole server: a stateless MCP endpoint (JSON-RPC over HTTP, no SDK) plus `/phone/<token>/pending` and `/phone/<token>/today`. State lives in one KV namespace.
 - `gen.py` writes Shortcuts as property lists and signs them. The MacroFactor action parameters were read from MacroFactor's [published spec](https://github.com/MacroFactor/apple-shortcuts) and from a Shortcut built on the phone.
 
