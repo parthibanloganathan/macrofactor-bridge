@@ -340,10 +340,22 @@ async function phonePending(env, now) {
   const queue = await load(env, "queue", []);
   if (queue.length) {
     await save(env, "queue", []);
-    await save(env, "sent", queue.map((item) => item.id));
+    await save(env, "sent", queue);
     for (const item of queue) await record(env, item.id, { status: "sent_to_phone", sent_at: now });
   }
   return json({ count: queue.length, foods: queue.map((item) => JSON.stringify(item.food)) });
+}
+
+/**
+ * Whether MacroFactor took the meals just handed to the phone. The Shortcut reads calories
+ * eaten before it logs and sends that as "before"; if the total rose by less than half of
+ * what the meals carry, the log action did nothing. Unknown (an older Shortcut, or meals
+ * with no calories) counts as taken.
+ */
+export function mealsLanded(sent, before, after) {
+  const expected = sent.reduce((sum, item) => sum + (item.food?.nutrients?.energy || 0), 0);
+  if (!Number.isFinite(before) || !Number.isFinite(after) || expected <= 0) return true;
+  return after - before >= expected / 2;
 }
 
 /** Store the day's numbers: MacroFactor's summary JSON as the body, or consumed macros as query params. */
@@ -375,20 +387,32 @@ async function phoneToday(request, url, env, now) {
   const consumed = { ...(sameDay ? previous.consumed : {}), ...fresh.consumed };
   const targets = fresh.targets;
   await save(env, "today", { saved_at: now, consumed, targets });
-  let logged = 0;
+  let logged = 0, missed = 0;
   if (url.searchParams.get("logged") === "1") {
-    const sent = await load(env, "sent", []);
-    for (const id of sent) await record(env, id, { status: "logged", logged_at: now });
+    // Entries saved by an earlier version are bare ids.
+    const sent = (await load(env, "sent", [])).map((item) => (typeof item === "string" ? { id: item } : item));
     if (sent.length) await save(env, "sent", []);
-    logged = sent.length;
+    if (mealsLanded(sent, parseNumber(summary.before), fresh.consumed.energy)) {
+      for (const item of sent) await record(env, item.id, { status: "logged", logged_at: now });
+      logged = sent.length;
+    } else {
+      // Back to the front of the queue so the next MF Log run tries again.
+      await save(env, "queue", [...sent, ...(await load(env, "queue", []))]);
+      for (const item of sent) await record(env, item.id, { status: "queued", not_taken_at: now });
+      missed = sent.length;
+      console.log("not taken by MacroFactor", sent.map((item) => item.id).join(","));
+    }
   }
   const view = todayView({ saved_at: now, consumed, targets }, [], now, env.TZ_NAME);
   const r = view.remaining;
-  const did = logged ? `Logged ${logged} ${logged === 1 ? "meal" : "meals"}.` : "Synced.";
+  const meals = (n) => `${n} ${n === 1 ? "meal" : "meals"}`;
+  const did = missed
+    ? `NOT LOGGED: MacroFactor did not take ${meals(missed)}. Run MF Log again.`
+    : logged ? `Logged ${meals(logged)}.` : "Synced.";
   const left = r.energy === undefined
     ? ""
     : ` Left today: ${r.energy} kcal, ${r.protein ?? "?"} g protein, ${r.carbs ?? "?"} g carbs, ${r.fat ?? "?"} g fat`;
-  return json({ ok: true, message: did + left, ...view });
+  return json({ ok: true, message: did + left, logged, not_taken: missed, ...view });
 }
 
 // ---- routing -------------------------------------------------------------

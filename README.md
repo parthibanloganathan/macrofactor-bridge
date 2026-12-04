@@ -16,8 +16,8 @@ Not affiliated with MacroFactor or Stronger By Science. You need your own MacroF
                               └── optional push (Bark) ──▶ tap the notification to run MF Log
 ```
 
-- **Logging.** Gemini estimates calories and macros and calls `log_food`. The server queues the entry. When you run **MF Log** on the phone (home-screen icon or notification tap), it fetches everything queued and logs each entry with MacroFactor's `Log by JSON` action.
-- **Reading.** Every MF Log run, and a silent **MF Sync** run whenever you close MacroFactor, reads today's eaten and remaining calories, protein, carbs and fat with MacroFactor's `Get Nutrition State` action and posts them to the server. Gemini reads them with `get_today`.
+- **Logging.** Gemini estimates calories and macros and calls `log_food`. The server queues the entry. When **MF Log** runs on the phone (automatically when you open or close MacroFactor, or from the home-screen icon or a notification tap), it fetches everything queued and logs each entry with MacroFactor's `Log by JSON` action.
+- **Reading.** Every MF Log run, including the automatic one whenever you open or close MacroFactor, reads today's eaten and remaining calories, protein, carbs and fat with MacroFactor's `Get Nutrition State` action and posts them to the server. Gemini reads them with `get_today`.
 
 ### Tools Gemini gets
 
@@ -107,19 +107,19 @@ https://macrofactor-bridge.<you>.workers.dev/mcp/<your token>
 
 Run MF Log once so the server has your targets, then ask Gemini what you have left today.
 
-### 4. Sync automatically when you close MacroFactor
+### 4. Log and sync automatically when you open or close MacroFactor
 
-Installing MF Sync is not enough on its own. MF Sync is the Shortcut that reads your totals and sends them to the server; it only runs when something starts it. Personal automations cannot be installed from a file, so add the trigger by hand:
+Installing the Shortcuts is not enough on its own; they only run when something starts them. This automation runs MF Log whenever you open or leave MacroFactor, so queued meals are logged and totals reach the server with no taps. Personal automations cannot be installed from a file, so add the trigger by hand:
 
 1. Open Shortcuts and go to **Automation**. On older iOS versions it is a tab at the bottom. On newer ones, tap the back arrow at the top left of "All Shortcuts" to reach the main list, then Automation.
 2. Tap **+** → **App** → choose **MacroFactor**.
-3. Tick **Is Closed** and untick **Is Opened** (Opened is the default).
+3. Tick both **Is Opened** and **Is Closed**.
 4. Choose **Run Immediately**, not Run After Confirmation.
-5. Pick **MF Sync** as the shortcut to run.
+5. Pick **MF Log** as the shortcut to run. Do not add MF Sync as well: MF Log already sends the totals. MF Sync is only for a trigger where you want totals sent without logging.
 
-To check it, change something in MacroFactor, leave the app, and ask Gemini what you have left. `get_today` should report totals a few seconds old.
+To check it, change something in MacroFactor, leave the app, and ask Gemini what you have left. `get_today` should report totals a few seconds old. A run with nothing queued shows nothing; a logged meal shows a banner.
 
-Without this automation, totals still reach the server after every MF Log run, but changes you make directly in MacroFactor (logging by hand, deleting an entry) do not reach Gemini until the next MF Log run.
+Without this automation, meals are logged only when you run MF Log yourself, and changes you make directly in MacroFactor (logging by hand, deleting an entry) do not reach Gemini until then.
 
 ### 5. Optional: tap-to-log notifications
 
@@ -130,7 +130,7 @@ cd server
 pbpaste | npx wrangler secret put BARK_URL
 ```
 
-Each `log_food` now sends a notification; tapping it runs MF Log.
+Each `log_food` now sends a notification; tapping it runs MF Log straight away, without waiting for you to open MacroFactor.
 
 Notes from trying the alternatives:
 
@@ -139,7 +139,7 @@ Notes from trying the alternatives:
 
 ## Using it
 
-- "I had a chicken burrito bowl at Chipotle with rice and black beans. Log it." → Gemini estimates and queues it → tap the notification or the MF Log icon.
+- "I had a chicken burrito bowl at Chipotle with rice and black beans. Log it." → Gemini estimates and queues it → it is logged the next time you open or leave MacroFactor, or at once if you tap the notification or the MF Log icon.
 - Queue several meals and one MF Log run logs them all.
 - "What do I have left today?" / "What can I order near me that fits?"
 
@@ -147,6 +147,7 @@ Notes from trying the alternatives:
 
 - Entries are logged at the moment MF Log runs. MacroFactor's action cannot backdate.
 - MF Log logs without MacroFactor's confirm screen; you have already seen the numbers in the chat. Delete a wrong entry in the app.
+- MacroFactor's log action can finish without adding anything. MF Log reads calories eaten before and after logging; if the total did not rise, it shows "NOT LOGGED" and the meal stays queued for the next run.
 - Gemini asks you to allow a tool call before it runs. We found no setting in the Gemini app to turn that off.
 - Gemini sees totals as of the last MF Log or MF Sync run. `get_today` reports how old they are.
 - Targets are derived as eaten + remaining-to-goal. If the last sync was on an earlier day, today is shown as nothing eaten against that day's targets.

@@ -161,19 +161,32 @@ class GeneratorTests(unittest.TestCase):
         ifs = [i for i, x in enumerate(ids) if x == "is.workflow.actions.conditional"]
         self.assertTrue(ifs[0] < repeats[0] < mf < repeats[1] < ifs[1])
         self.assertIs(s.actions[mf]["WFWorkflowActionParameters"]["confirmParsing"], False)
-        # The sync sits after the If, so it runs even when nothing was queued.
-        self.assertGreater(ids.index("com.sbs.diet.GetNutritionStateAppIntent"), ifs[1])
+        # Calories eaten are read once before logging, so the server can tell whether the
+        # meals landed. The sync sits after the If, so it runs even when nothing was queued.
+        reads = [i for i, x in enumerate(ids) if x == "com.sbs.diet.GetNutritionStateAppIntent"]
+        self.assertLess(reads[0], ifs[0])
+        self.assertGreater(reads[1], ifs[1])
+        self.assertEqual(self.states(s)[0], (None, "consumed"))
+        self.assertEqual(self.totals_body(s)["before"], "1,922.9")
         self.assertNotIn("is.workflow.actions.exit", ids)
         self.assertEqual(s.plist()["WFWorkflowImportQuestions"], [])
+        # The result is a banner; only a meal MacroFactor did not take needs a tap.
+        self.assertTrue(ifs[2] < ids.index("is.workflow.actions.showresult") < ifs[3] < ifs[4]
+                        < ids.index("is.workflow.actions.notification") < ifs[5] < ifs[6])
+        self.assertEqual(s.actions[ifs[4]]["WFWorkflowActionParameters"]["WFConditionalActionString"],
+                         "Logged")
+        self.assertEqual(s.actions[ifs[2]]["WFWorkflowActionParameters"]["WFConditionalActionString"],
+                         "NOT LOGGED")
         self.check_refs(s)
 
     def test_totals_read_four_macros_eaten_and_remaining(self):
         for s in (gen.mf_log("https://w.example/phone/secret"), gen.mf_sync("https://w.example/phone/secret")):
-            self.assertEqual(self.states(s), [
+            body = self.totals_body(s)
+            before = [(None, "consumed")] if body.pop("before", None) else []
+            self.assertEqual(self.states(s), before + [
                 (None, "consumed"), ("p", "consumed"), ("c", "consumed"), ("f", "consumed"),
                 (None, "remainingToTarget"), ("p", "remainingToTarget"),
                 ("c", "remainingToTarget"), ("f", "remainingToTarget")])
-            body = self.totals_body(s)
             self.assertEqual(sorted(body), ["consumed", "remaining"])
             for section in body.values():
                 self.assertEqual(section, dict.fromkeys(["energy", "protein", "carbs", "fat"], "1,922.9"))
@@ -182,6 +195,9 @@ class GeneratorTests(unittest.TestCase):
             self.check_refs(s)
 
     def test_mf_sync_is_silent(self):
+        urls = [a["WFWorkflowActionParameters"]["WFURL"] for a in gen.mf_sync("https://w.example/phone/s").actions
+                if a["WFWorkflowActionIdentifier"] == "is.workflow.actions.downloadurl"]
+        self.assertEqual(urls, ["https://w.example/phone/s/today"])  # never confirms meals
         ids = [a["WFWorkflowActionIdentifier"] for a in gen.mf_sync("https://w.example/phone/s").actions]
         self.assertFalse([i for i in ids if "show" in i or "alert" in i or "QuickAdd" in i])
 

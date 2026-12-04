@@ -275,9 +275,13 @@ def nutrition_state(s, nutrient, calculation):
     return s.add("com.sbs.diet.GetNutritionStateAppIntent", "Consumed or Remaining", **params)
 
 
-def post_totals(s, server):
-    """Read today's eaten and remaining macros from MacroFactor and send them to the server."""
-    parts = ['{"consumed":{']
+def post_totals(s, server, before=None):
+    """Read today's eaten and remaining macros from MacroFactor and send them to the server.
+
+    before is calories eaten as read ahead of logging; the server compares it with the
+    total read here to tell whether MacroFactor took the meals.
+    """
+    parts = ['{"before":"', before, '","consumed":{'] if before else ['{"consumed":{']
     for section, calculation in (("consumed", "consumed"), ("remaining", "remainingToTarget")):
         for i, nutrient in enumerate(MF_NUTRIENTS):
             # Sent as text: the server reads numbers however the phone formats them.
@@ -285,7 +289,9 @@ def post_totals(s, server):
                       nutrition_state(s, nutrient, calculation), '"']
         parts.append('},"remaining":{' if section == "consumed" else "}}")
     totals = s.text("Totals", *parts)
-    return s.add("is.workflow.actions.downloadurl", "Server Reply", WFURL=server + "/today?logged=1",
+    # Only MF Log confirms meals. A plain sync must not mark meals another run is still logging.
+    url = server + ("/today?logged=1" if before else "/today")
+    return s.add("is.workflow.actions.downloadurl", "Server Reply", WFURL=url,
                  WFHTTPMethod="POST", WFHTTPBodyType="File", WFRequestVariable=attach(totals))
 
 
@@ -299,6 +305,7 @@ def mf_log(server):
     pending = s.add("is.workflow.actions.downloadurl", "Pending", WFURL=server + "/pending",
                     WFHTTPMethod="GET")
     foods = s.value("Foods", pending, "foods")
+    before = nutrition_state(s, "energy", "consumed")
     group = str(uuid.uuid4()).upper()
     s.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=0,
           WFCondition=100, WFInput={"Type": "Variable", "Variable": attach(foods)})
@@ -311,8 +318,24 @@ def mf_log(server):
           confirmParsing=False, json=tokens({"Type": "Variable", "VariableName": "Repeat Item"}))
     s.add("is.workflow.actions.repeat.each", GroupingIdentifier=loop, WFControlFlowMode=2)
     s.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=2)
-    reply = post_totals(s, server)
-    s.add("is.workflow.actions.showresult", Text=tokens(s.value("Message", reply, "message")))
+    reply = post_totals(s, server, before)
+    message = s.value("Message", reply, "message")
+    # A meal MacroFactor did not take stops and says so. A logged meal is a banner that needs
+    # no tap. A run with nothing queued shows nothing, so the app automation stays quiet.
+    group = str(uuid.uuid4()).upper()
+    s.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=0,
+          WFCondition=99, WFConditionalActionString="NOT LOGGED",
+          WFInput={"Type": "Variable", "Variable": attach(message)})
+    s.add("is.workflow.actions.showresult", Text=tokens(message))
+    s.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=1)
+    inner = str(uuid.uuid4()).upper()
+    s.add("is.workflow.actions.conditional", GroupingIdentifier=inner, WFControlFlowMode=0,
+          WFCondition=99, WFConditionalActionString="Logged",
+          WFInput={"Type": "Variable", "Variable": attach(message)})
+    s.add("is.workflow.actions.notification", WFNotificationActionTitle="MacroFactor",
+          WFNotificationActionBody=tokens(message), WFNotificationActionSound=False)
+    s.add("is.workflow.actions.conditional", GroupingIdentifier=inner, WFControlFlowMode=2)
+    s.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=2)
     return s
 
 

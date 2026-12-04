@@ -130,6 +130,29 @@ test("log, fetch on the phone, post the summary: the entry ends up logged", asyn
   assert.deepEqual(after.data.queued_not_yet_logged, []);
 });
 
+test("meals MacroFactor did not take go back in the queue instead of being called logged", async () => {
+  const e = env();
+  const { data } = await tool(e, "log_food", BOWL);
+  const today = (before) =>
+    call(e, `/phone/${TOKEN}/today?logged=1`, { method: "POST", body: JSON.stringify({ ...SUMMARY, before }) }).then((r) => r.json());
+
+  // Eaten calories are the same before and after the log action: nothing landed.
+  assert.equal((await (await call(e, `/phone/${TOKEN}/pending`)).json()).count, 1);
+  const missed = await today("1,250");
+  assert.match(missed.message, /^NOT LOGGED: MacroFactor did not take 1 meal\. Run MF Log again\./);
+  assert.equal(missed.not_taken, 1);
+  const pendingLogs = (await tool(e, "get_pending_logs")).data;
+  assert.deepEqual(pendingLogs.queued.map((q) => q.id), [data.id]);
+  assert.equal(pendingLogs.recent[0].status, "queued");
+
+  // The retry: the total rose by the meal's 700 kcal.
+  assert.equal((await (await call(e, `/phone/${TOKEN}/pending`)).json()).count, 1);
+  const landed = await today("550");
+  assert.match(landed.message, /^Logged 1 meal\./);
+  assert.equal((await tool(e, "get_pending_logs")).data.recent[0].status, "logged");
+  assert.equal((await (await call(e, `/phone/${TOKEN}/pending`)).json()).count, 0);
+});
+
 test("today accepts query params and rejects an empty post", async () => {
   const e = env();
   const path = `/phone/${TOKEN}/today`;
