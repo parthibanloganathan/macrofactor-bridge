@@ -141,6 +141,8 @@ test("meals MacroFactor did not take go back in the queue instead of being calle
   const missed = await today("1,250");
   assert.match(missed.message, /^NOT LOGGED: MacroFactor did not take 1 meal\. Run MF Log again\./);
   assert.equal(missed.not_taken, 1);
+  assert.equal(missed.alert, missed.message);
+  assert.equal(missed.banner, undefined);
   const pendingLogs = (await tool(e, "get_pending_logs")).data;
   assert.deepEqual(pendingLogs.queued.map((q) => q.id), [data.id]);
   assert.equal(pendingLogs.recent[0].status, "queued");
@@ -149,6 +151,10 @@ test("meals MacroFactor did not take go back in the queue instead of being calle
   assert.equal((await (await call(e, `/phone/${TOKEN}/pending`)).json()).count, 1);
   const landed = await today("550");
   assert.match(landed.message, /^Logged 1 meal\./);
+  assert.equal(landed.banner, landed.message);
+  assert.equal(landed.alert, undefined);
+  const quiet = await today("1,250");
+  assert.equal(quiet.banner ?? quiet.alert, undefined);
   assert.equal((await tool(e, "get_pending_logs")).data.recent[0].status, "logged");
   assert.equal((await (await call(e, `/phone/${TOKEN}/pending`)).json()).count, 0);
 });

@@ -319,22 +319,21 @@ def mf_log(server):
     s.add("is.workflow.actions.repeat.each", GroupingIdentifier=loop, WFControlFlowMode=2)
     s.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=2)
     reply = post_totals(s, server, before)
-    message = s.value("Message", reply, "message")
-    # A meal MacroFactor did not take stops and says so. A logged meal is a banner that needs
-    # no tap. A run with nothing queued shows nothing, so the app automation stays quiet.
+    # The server sends "alert" only when MacroFactor did not take a meal, and "banner" only
+    # when one was logged. A run with nothing queued shows nothing, so the app automation
+    # stays quiet. Both Ifs use "has any value", the one condition an untyped value allows.
+    alert = s.value("Alert", reply, "alert")
     group = str(uuid.uuid4()).upper()
     s.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=0,
-          WFCondition=99, WFConditionalActionString="NOT LOGGED",
-          WFInput={"Type": "Variable", "Variable": attach(message)})
-    s.add("is.workflow.actions.showresult", Text=tokens(message))
-    s.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=1)
-    inner = str(uuid.uuid4()).upper()
-    s.add("is.workflow.actions.conditional", GroupingIdentifier=inner, WFControlFlowMode=0,
-          WFCondition=99, WFConditionalActionString="Logged",
-          WFInput={"Type": "Variable", "Variable": attach(message)})
+          WFCondition=100, WFInput={"Type": "Variable", "Variable": attach(alert)})
+    s.add("is.workflow.actions.showresult", Text=tokens(alert))
+    s.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=2)
+    banner = s.value("Banner", reply, "banner")
+    group = str(uuid.uuid4()).upper()
+    s.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=0,
+          WFCondition=100, WFInput={"Type": "Variable", "Variable": attach(banner)})
     s.add("is.workflow.actions.notification", WFNotificationActionTitle="MacroFactor",
-          WFNotificationActionBody=tokens(message), WFNotificationActionSound=False)
-    s.add("is.workflow.actions.conditional", GroupingIdentifier=inner, WFControlFlowMode=2)
+          WFNotificationActionBody=tokens(banner), WFNotificationActionSound=False)
     s.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=2)
     return s
 

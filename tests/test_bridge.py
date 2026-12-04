@@ -172,11 +172,9 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual(s.plist()["WFWorkflowImportQuestions"], [])
         # The result is a banner; only a meal MacroFactor did not take needs a tap.
         self.assertTrue(ifs[2] < ids.index("is.workflow.actions.showresult") < ifs[3] < ifs[4]
-                        < ids.index("is.workflow.actions.notification") < ifs[5] < ifs[6])
-        self.assertEqual(s.actions[ifs[4]]["WFWorkflowActionParameters"]["WFConditionalActionString"],
-                         "Logged")
-        self.assertEqual(s.actions[ifs[2]]["WFWorkflowActionParameters"]["WFConditionalActionString"],
-                         "NOT LOGGED")
+                        < ids.index("is.workflow.actions.notification") < ifs[5])
+        for i in ifs[::2]:  # every If is "has any value"
+            self.assertEqual(s.actions[i]["WFWorkflowActionParameters"]["WFCondition"], 100)
         self.check_refs(s)
 
     def test_totals_read_four_macros_eaten_and_remaining(self):
