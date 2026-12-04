@@ -29,7 +29,7 @@ Not affiliated with MacroFactor or Stronger By Science. You need your own MacroF
 ## What you need
 
 - An iPhone with MacroFactor and the Shortcuts app
-- A Mac (the Shortcut files are signed with the macOS `shortcuts` command) with Python 3.9+ and Node 20+
+- A Mac (the Shortcut file is signed with the macOS `shortcuts` command) with Python 3.9+ and Node 20+
 - A free Cloudflare account
 - A Gemini plan that allows custom MCP connectors (Google AI Pro or Ultra at the time of writing), or any other MCP client that takes a remote server URL
 
@@ -37,10 +37,10 @@ Not affiliated with MacroFactor or Stronger By Science. You need your own MacroF
 
 ### Setting it up with a coding agent
 
-You can hand this README to a coding agent on your Mac. It can do the terminal work: install, create the storage, deploy, set the secrets, build the Shortcut files, and run the check in step 1. These parts need you:
+You can hand this README to a coding agent on your Mac. It can do the terminal work: install, create the storage, deploy, set the secrets, build the Shortcut file, and run the check in step 1. These parts need you:
 
 - `npx wrangler login` opens a browser for you to approve.
-- Getting the two Shortcut files onto the iPhone and adding them (step 2), and tapping Allow the first time each one runs.
+- Getting the Shortcut file onto the iPhone and adding it (step 2), and tapping Allow the first time it runs.
 - Pasting the connector URL into Gemini (step 3).
 - Creating the automation on the iPhone (step 4).
 
@@ -80,18 +80,18 @@ It should print JSON naming four tools. A 404 means the token in the URL does no
 
 The token is the only access control. It sits in the URL path, so anyone holding the full URL can read your totals and queue food. Treat the URLs below like passwords.
 
-### 2. Build and install the Shortcuts
+### 2. Build and install the Shortcut
 
 ```bash
 cd ..
 python3 gen.py --server=https://macrofactor-bridge.<you>.workers.dev/phone/$(cat ~/.config/macro-bridge/server_token)
 ```
 
-This writes `dist/MF Log.shortcut` and `dist/MF Sync.shortcut` with your server URL baked in (`dist/` is git-ignored for that reason). AirDrop both to the iPhone and add them. Add MF Log to the home screen: long-press it in Shortcuts → Add to Home Screen.
+This writes `dist/MF Log.shortcut` with your server URL baked in (`dist/` is git-ignored for that reason). AirDrop it to the iPhone and add it. Optionally add MF Log to the home screen for a manual run: long-press it in Shortcuts → Add to Home Screen.
 
-The first time each Shortcut runs, iOS asks whether it may contact your server and use MacroFactor. Choose Always Allow so the background sync is not interrupted by the question.
+The first time the Shortcut runs, iOS asks whether it may contact your server and use MacroFactor. Choose Always Allow so the automatic runs are not interrupted by the question.
 
-If you redeploy under a different URL or change the token, run `gen.py` again and replace both Shortcuts on the phone.
+If you redeploy under a different URL or change the token, run `gen.py` again and replace the Shortcut on the phone, then re-pick it in the automation (step 4).
 
 ### 3. Connect Gemini
 
@@ -105,13 +105,13 @@ Run MF Log once so the server has your targets, then ask Gemini what you have le
 
 ### 4. Log and sync automatically when you open or close MacroFactor
 
-Installing the Shortcuts is not enough on its own; they only run when something starts them. This automation runs MF Log whenever you open or leave MacroFactor, so queued meals are logged and totals reach the server with no taps. Personal automations cannot be installed from a file, so add the trigger by hand:
+Installing the Shortcut is not enough on its own; it only runs when something starts it. This automation runs MF Log whenever you open or leave MacroFactor, so queued meals are logged and totals reach the server with no taps. Personal automations cannot be installed from a file, so add the trigger by hand:
 
 1. Open Shortcuts and go to **Automation**. On older iOS versions it is a tab at the bottom. On newer ones, tap the back arrow at the top left of "All Shortcuts" to reach the main list, then Automation.
 2. Tap **+** → **App** → choose **MacroFactor**.
 3. Tick both **Is Opened** and **Is Closed**.
 4. Choose **Run Immediately**, not Run After Confirmation.
-5. Pick **MF Log** as the shortcut to run. Do not add MF Sync as well: MF Log already sends the totals. MF Sync is only for a trigger where you want totals sent without logging.
+5. Pick **MF Log** as the shortcut to run.
 
 To check it, change something in MacroFactor, leave the app, and ask Gemini what you have left. `get_today` should report totals a few seconds old. A run with nothing queued shows nothing; a logged meal shows a banner.
 
@@ -129,7 +129,7 @@ Without this automation, meals are logged only when you run MF Log yourself, and
 - MF Log logs without MacroFactor's confirm screen; you have already seen the numbers in the chat. Delete a wrong entry in the app.
 - MacroFactor's log action can finish without adding anything. MF Log reads calories eaten before and after logging; if the total did not rise, it shows "NOT LOGGED" and the meal stays queued for the next run.
 - Gemini asks you to allow a tool call before it runs. We found no setting in the Gemini app to turn that off.
-- Gemini sees totals as of the last MF Log or MF Sync run. `get_today` reports how old they are.
+- Gemini sees totals as of the last MF Log run. `get_today` reports how old they are.
 - Targets are derived as eaten + remaining-to-goal. If the last sync was on an earlier day, today is shown as nothing eaten against that day's targets.
 - The estimates are the model's. Published restaurant nutrition is used when the model finds it; otherwise it is a judgment call.
 - MacroFactor's private backend is deliberately not used. It has been closed to third-party clients since May 2026, and using it would break their terms.
@@ -137,17 +137,13 @@ Without this automation, meals are logged only when you run MF Log yourself, and
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests    # Shortcut generator and food validator
+python3 -m unittest discover -s tests    # Shortcut generator
 cd server && npm test                    # MCP server
 ```
 
 - To test a deployed server from a script, send a normal `User-Agent`. Cloudflare rejects Python's default one (`Python-urllib`) with error 1010 before the request reaches the Worker. `curl` is fine.
 - `server/src/bridge.js` is the whole server: a stateless MCP endpoint (JSON-RPC over HTTP, no SDK) plus `/phone/<token>/pending` and `/phone/<token>/today`. State lives in one KV namespace.
-- `gen.py` writes Shortcuts as property lists and signs them. The MacroFactor action parameters were read from MacroFactor's [published spec](https://github.com/MacroFactor/apple-shortcuts) and from a Shortcut built on the phone.
-
-### No-server variant
-
-The first version of this project needed no server: two Shortcuts (`Log Meal`, `What Can I Eat`) that call the Gemini API directly with Google Maps grounding. They still build with `python3 gen.py` (no `--server`) and need a Gemini API key with billing enabled. `prompts.py`, `validate.py` and `live_test.py` belong to that variant. It was tested against the live API but never end to end on a phone.
+- `gen.py` writes the Shortcut as a property list and signs it. The MacroFactor action parameters were read from MacroFactor's [published spec](https://github.com/MacroFactor/apple-shortcuts) and from a Shortcut built on the phone.
 
 ## Credits
 
