@@ -26,8 +26,8 @@ const INSTRUCTIONS =
   "calories, protein, carbs and fat yourself (prefer the restaurant's published nutrition; " +
   "otherwise estimate from typical portions and lean slightly high for restaurant oil and " +
   "sauces), then call log_food once per meal. log_food only queues the entry: it reaches " +
-  "MacroFactor when the user runs the 'MF Log' shortcut on their iPhone, so tell them to tap " +
-  "the notification or run that shortcut. Do not say a meal is logged until get_today or " +
+  "MacroFactor the next time the user opens the MacroFactor app on their iPhone (or runs the " +
+  "'MF Log' shortcut), so tell them it will appear when they next open MacroFactor. Do not say a meal is logged until get_today or " +
   "get_pending_logs shows it landed.";
 
 const number = (description) => ({ type: "number", minimum: 0, description });
@@ -50,8 +50,8 @@ export const TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     description:
       "Queue one meal for MacroFactor with nutrition you estimated for the amount actually " +
-      "eaten. Sum several dishes into one entry. It is logged when the user runs the " +
-      "'MF Log' shortcut on their iPhone, at that moment's time.",
+      "eaten. Sum several dishes into one entry. It is logged the next time the user opens " +
+      "MacroFactor on their iPhone or runs the 'MF Log' shortcut, at that moment's time.",
     inputSchema: {
       type: "object",
       properties: {
@@ -200,57 +200,6 @@ export function buildFood(args) {
   return { food };
 }
 
-/** The device key from the URL the Bark app shows, e.g. https://api.day.app/<key>/Title/Body. */
-export function barkTarget(barkUrl) {
-  try {
-    const url = new URL(barkUrl.trim());
-    const key = url.pathname.split("/").filter(Boolean)[0];
-    return key && key !== "push" ? { endpoint: `${url.origin}/push`, key } : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Push a tap-to-log notification. Bark (free) opens a link when tapped, here the one that
- * runs the MF Log shortcut. Pushcut (paid) runs the shortcut set on its notification.
- * (ntfy.sh was tried first and refuses requests from Cloudflare's shared addresses.)
- */
-async function notify(env, food) {
-  const n = food.nutrients;
-  const title = "Tap to log in MacroFactor";
-  const text = `${food.name}: ${n.energy} kcal, ${n.protein}P ${n.carbs}C ${n.fat}F`;
-  const bark = env.BARK_URL ? barkTarget(env.BARK_URL) : null;
-  let target, body;
-  if (bark) {
-    target = bark.endpoint;
-    body = { device_key: bark.key, title, body: text, url: "shortcuts://run-shortcut?name=MF%20Log", group: "MacroFactor" };
-  } else if (env.PUSHCUT_WEBHOOK_URL) {
-    target = env.PUSHCUT_WEBHOOK_URL;
-    body = { title, text };
-  } else {
-    return false;
-  }
-  // One retry: a single dropped request should not cost the user their notification.
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      const response = await fetch(target, {
-        method: "POST",
-        headers: { "Content-Type": "application/json; charset=utf-8" },
-        body: JSON.stringify(body),
-      });
-      if (response.ok) {
-        console.log("push sent", food.name);
-        return true;
-      }
-      console.log("push refused", attempt, response.status, (await response.text()).slice(0, 200));
-    } catch (error) {
-      console.log("push failed", attempt, String(error));
-    }
-  }
-  return false;
-}
-
 async function callTool(name, args, env, now) {
   const queue = await load(env, "queue", []);
   if (name === "get_today") {
@@ -264,14 +213,12 @@ async function callTool(name, args, env, now) {
     queue.push({ id, food, queued_at: now });
     await save(env, "queue", queue);
     await record(env, id, { name: food.name, nutrients: food.nutrients, status: "queued", queued_at: now });
-    const pushed = await notify(env, food);
     return {
       id,
       status: "queued",
       queued: food,
-      next_step: pushed
-        ? "A notification was sent to the user's iPhone. It is logged once they tap it."
-        : "Ask the user to run the 'MF Log' shortcut on their iPhone. It is logged once they do.",
+      next_step:
+        "It is logged the next time the user opens MacroFactor on their iPhone, or at once if they run the 'MF Log' shortcut.",
     };
   }
   if (name === "get_pending_logs") {

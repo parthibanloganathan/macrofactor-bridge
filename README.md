@@ -12,11 +12,9 @@ Not affiliated with MacroFactor or Stronger By Science. You need your own MacroF
  Gemini app ──MCP──▶ Cloudflare Worker ◀──HTTPS── "MF Log" Shortcut ──▶ MacroFactor
  (estimates the       (queue of meals,             (on your iPhone)      Log by JSON
   meal, calls tools)   today's totals)                                   Get Nutrition State
-                              │
-                              └── optional push (Bark) ──▶ tap the notification to run MF Log
 ```
 
-- **Logging.** Gemini estimates calories and macros and calls `log_food`. The server queues the entry. When **MF Log** runs on the phone (automatically when you open or close MacroFactor, or from the home-screen icon or a notification tap), it fetches everything queued and logs each entry with MacroFactor's `Log by JSON` action.
+- **Logging.** Gemini estimates calories and macros and calls `log_food`. The server queues the entry. When **MF Log** runs on the phone (automatically when you open or close MacroFactor, or from the home-screen icon), it fetches everything queued and logs each entry with MacroFactor's `Log by JSON` action.
 - **Reading.** Every MF Log run, including the automatic one whenever you open or close MacroFactor, reads today's eaten and remaining calories, protein, carbs and fat with MacroFactor's `Get Nutrition State` action and posts them to the server. Gemini reads them with `get_today`.
 
 ### Tools Gemini gets
@@ -34,7 +32,6 @@ Not affiliated with MacroFactor or Stronger By Science. You need your own MacroF
 - A Mac (the Shortcut files are signed with the macOS `shortcuts` command) with Python 3.9+ and Node 20+
 - A free Cloudflare account
 - A Gemini plan that allows custom MCP connectors (Google AI Pro or Ultra at the time of writing), or any other MCP client that takes a remote server URL
-- Optional: the free [Bark](https://apps.apple.com/app/bark-custom-notifications/id1403753865) app for tap-to-log notifications
 
 ## Setup
 
@@ -46,9 +43,8 @@ You can hand this README to a coding agent on your Mac. It can do the terminal w
 - Getting the two Shortcut files onto the iPhone and adding them (step 2), and tapping Allow the first time each one runs.
 - Pasting the connector URL into Gemini (step 3).
 - Creating the automation on the iPhone (step 4).
-- Installing Bark and copying its URL (step 5).
 
-Tell the agent to keep the token and the Bark URL out of the chat and out of git. The commands below read them from a file or the clipboard for that reason.
+Tell the agent to keep the token out of the chat and out of git. The commands below read it from a file for that reason.
 
 ### 1. Deploy the server
 
@@ -91,7 +87,7 @@ cd ..
 python3 gen.py --server=https://macrofactor-bridge.<you>.workers.dev/phone/$(cat ~/.config/macro-bridge/server_token)
 ```
 
-This writes `dist/MF Log.shortcut` and `dist/MF Sync.shortcut` with your server URL baked in (`dist/` is git-ignored for that reason). AirDrop both to the iPhone and add them. Keep the name **MF Log**; the notification link depends on it. Add MF Log to the home screen: long-press it in Shortcuts → Add to Home Screen.
+This writes `dist/MF Log.shortcut` and `dist/MF Sync.shortcut` with your server URL baked in (`dist/` is git-ignored for that reason). AirDrop both to the iPhone and add them. Add MF Log to the home screen: long-press it in Shortcuts → Add to Home Screen.
 
 The first time each Shortcut runs, iOS asks whether it may contact your server and use MacroFactor. Choose Always Allow so the background sync is not interrupted by the question.
 
@@ -121,25 +117,9 @@ To check it, change something in MacroFactor, leave the app, and ask Gemini what
 
 Without this automation, meals are logged only when you run MF Log yourself, and changes you make directly in MacroFactor (logging by hand, deleting an entry) do not reach Gemini until then.
 
-### 5. Optional: tap-to-log notifications
-
-Install Bark, copy one of the example URLs it shows (`https://api.day.app/<key>/...`), then:
-
-```bash
-cd server
-pbpaste | npx wrangler secret put BARK_URL
-```
-
-Each `log_food` now sends a notification; tapping it runs MF Log straight away, without waiting for you to open MacroFactor.
-
-Notes from trying the alternatives:
-
-- **ntfy.sh** refuses requests from Cloudflare Workers. It rate-limits by sender address, and Workers share addresses, so both the anonymous quota and token auth fail.
-- **Pushcut** works (`PUSHCUT_WEBHOOK_URL` is still supported) but only delivers webhook notifications on its paid plan.
-
 ## Using it
 
-- "I had a chicken burrito bowl at Chipotle with rice and black beans. Log it." → Gemini estimates and queues it → it is logged the next time you open or leave MacroFactor, or at once if you tap the notification or the MF Log icon.
+- "I had a chicken burrito bowl at Chipotle with rice and black beans. Log it." → Gemini estimates and queues it → it is logged the next time you open or leave MacroFactor, or at once if you tap the MF Log icon.
 - Queue several meals and one MF Log run logs them all.
 - "What do I have left today?" / "What can I order near me that fits?"
 

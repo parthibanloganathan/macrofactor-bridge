@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import worker, { barkTarget, buildFood, normalise, parseNumber, todayView, TOOLS } from "../src/bridge.js";
+import worker, { buildFood, normalise, parseNumber, todayView, TOOLS } from "../src/bridge.js";
 
 const TOKEN = "t".repeat(32);
 
@@ -181,29 +181,6 @@ test("cancel removes one queued meal or all of them", async () => {
   assert.equal((await (await call(e, `/phone/${TOKEN}/pending`)).json()).count, 0);
 });
 
-test("a notification is sent when a webhook is set, and failure to send does not fail the log", async () => {
-  const realFetch = globalThis.fetch;
-  const sent = [];
-  const hook = "https://api.pushcut.io/secret/notifications/LogFood";
-  try {
-    globalThis.fetch = async (url, init) => (sent.push({ url, init }), new Response("ok"));
-    const ok = await tool(env({ PUSHCUT_WEBHOOK_URL: hook }), "log_food", { ...BOWL, name: "Phở, Café" });
-    assert.match(ok.data.next_step, /notification was sent/);
-    assert.equal(sent[0].url, hook);
-    assert.deepEqual(JSON.parse(sent[0].init.body), {
-      title: "Tap to log in MacroFactor", text: "Phở, Café: 700 kcal, 45P 70C 25F",
-    });
-    for (const broken of [async () => { throw new Error("offline"); }, async () => new Response("no", { status: 429 })]) {
-      globalThis.fetch = broken;
-      const down = await tool(env({ PUSHCUT_WEBHOOK_URL: hook }), "log_food", BOWL);
-      assert.equal(down.data.status, "queued");
-      assert.match(down.data.next_step, /run the 'MF Log' shortcut/);
-    }
-  } finally {
-    globalThis.fetch = realFetch;
-  }
-});
-
 test("numbers formatted for display are still read", () => {
   assert.equal(parseNumber("1,922.9"), 1922.9);
   assert.equal(parseNumber("186 g"), 186);
@@ -227,42 +204,7 @@ test("a sync with nothing sent says Synced, and takes values the Shortcut sends 
   assert.deepEqual(partial.consumed, { energy: 2000, protein: 186.6, carbs: 149.4, fat: 63.8 });
 });
 
-test("Bark: the key is taken from the app's example URL and the tap runs MF Log", async () => {
-  assert.deepEqual(barkTarget(" https://api.day.app/AbC123/Title/Body here?x=1\n"), { endpoint: "https://api.day.app/push", key: "AbC123" });
-  assert.deepEqual(barkTarget("https://api.day.app/AbC123"), { endpoint: "https://api.day.app/push", key: "AbC123" });
-  for (const bad of ["", "not a url", "https://api.day.app/", "https://api.day.app/push"]) assert.equal(barkTarget(bad), null, bad);
-  const realFetch = globalThis.fetch;
-  const sent = [];
-  try {
-    globalThis.fetch = async (url, init) => (sent.push({ url, body: JSON.parse(init.body) }), new Response("{}"));
-    // Bark wins when both are configured.
-    const e = env({ BARK_URL: "https://api.day.app/AbC123/hello", PUSHCUT_WEBHOOK_URL: "https://api.pushcut.io/s/notifications/LogFood" });
-    const ok = await tool(e, "log_food", BOWL);
-    assert.match(ok.data.next_step, /notification was sent/);
-    assert.equal(sent.length, 1);
-    assert.equal(sent[0].url, "https://api.day.app/push");
-    assert.equal(sent[0].body.device_key, "AbC123");
-    assert.equal(sent[0].body.url, "shortcuts://run-shortcut?name=MF%20Log");
-    assert.equal(sent[0].body.body, "Chicken bowl, Chipotle: 700 kcal, 45P 70C 25F");
-  } finally {
-    globalThis.fetch = realFetch;
-  }
-});
-
 test("read tools are annotated read-only so clients can skip their confirmation prompt", () => {
   const readOnly = Object.fromEntries(TOOLS.map((t) => [t.name, t.annotations.readOnlyHint]));
   assert.deepEqual(readOnly, { get_today: true, log_food: false, get_pending_logs: true, cancel_pending_log: false });
-});
-
-test("a push that fails once is retried", async () => {
-  const realFetch = globalThis.fetch;
-  let calls = 0;
-  try {
-    globalThis.fetch = async () => (++calls === 1 ? new Response("busy", { status: 503 }) : new Response("{}"));
-    const ok = await tool(env({ BARK_URL: "https://api.day.app/AbC123" }), "log_food", BOWL);
-    assert.match(ok.data.next_step, /notification was sent/);
-    assert.equal(calls, 2);
-  } finally {
-    globalThis.fetch = realFetch;
-  }
 });

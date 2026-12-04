@@ -10,6 +10,6 @@ TZ_NAME = "America/New_York"
 binding = "MF"
 id = "6153f2a4035a49f39e905f901ffbae69"
 
-# Keep request logs so a missed notification can be traced afterwards.
+# Keep request logs so a meal that did not land can be traced afterwards.
 [observability]
 enabled = true
