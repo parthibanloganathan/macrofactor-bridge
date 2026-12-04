@@ -359,8 +359,8 @@ async function phoneToday(request, url, env, now) {
   const left = r.energy === undefined
     ? ""
     : ` Left today: ${r.energy} kcal, ${r.protein ?? "?"} g protein, ${r.carbs ?? "?"} g carbs, ${r.fat ?? "?"} g fat`;
-  // The Shortcut shows "alert" as a dialog and "banner" as a notification, and nothing otherwise.
-  const show = missed ? { alert: did + left } : logged ? { banner: did + left } : {};
+  // The Shortcut shows "alert" as a dialog and nothing otherwise.
+  const show = missed ? { alert: did + left } : {};
   return json({ ok: true, message: did + left, ...show, logged, not_taken: missed, ...view });
 }
 

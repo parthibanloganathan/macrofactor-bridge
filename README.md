@@ -113,7 +113,7 @@ Installing the Shortcut is not enough on its own; it only runs when something st
 4. Choose **Run Immediately**, not Run After Confirmation.
 5. Pick **MF Log** as the shortcut to run.
 
-To check it, change something in MacroFactor, leave the app, and ask Gemini what you have left. `get_today` should report totals a few seconds old. A run with nothing queued shows nothing; a logged meal shows a banner.
+To check it, change something in MacroFactor, leave the app, and ask Gemini what you have left. `get_today` should report totals a few seconds old. MF Log shows nothing when it runs, unless MacroFactor did not take a meal.
 
 Without this automation, meals are logged only when you run MF Log yourself, and changes you make directly in MacroFactor (logging by hand, deleting an entry) do not reach Gemini until then.
 
