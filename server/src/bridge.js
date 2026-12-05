@@ -28,7 +28,8 @@ const INSTRUCTIONS =
   "restaurant's published nutrition; otherwise estimate from typical portions and lean slightly " +
   "high for restaurant oil and sauces) and call macrofactor_log_food once per meal without " +
   "asking for the numbers. Before suggesting what to eat or answering what they have left, call " +
-  "macrofactor_get_today. Logged meals appear in the MacroFactor app the next time the user " +
+  "macrofactor_get_today. For weight, weight trend or rate of loss/gain call macrofactor_get_weight; " +
+  "for past days, weekly averages or adherence call macrofactor_get_history. Logged meals appear in the MacroFactor app the next time the user " +
   "opens it on their iPhone (or runs the 'MF Log' shortcut); tell them that after logging.";
 
 const number = (description) => ({ type: "number", minimum: 0, description });
@@ -89,6 +90,34 @@ export const TOOLS = [
       "Omit id to undo every meal still waiting. Once a meal shows as logged, the user must " +
       "delete it in the MacroFactor app.",
     inputSchema: { type: "object", properties: { id: { type: "string", description: "id returned by macrofactor_log_food" } } },
+  },
+  {
+    name: "macrofactor_get_weight",
+    title: "MacroFactor: weight and trend",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    description:
+      "Read the user's scale weight entries from MacroFactor (via Apple Health) with a smoothed " +
+      "trend weight and how fast it is changing per week over the last 7 and 28 days. Use for " +
+      "'what do I weigh', 'how is my weight trending', 'am I losing weight', 'how fast am I " +
+      "cutting'. Covers up to the last 60 days.",
+    inputSchema: {
+      type: "object",
+      properties: { days: { type: "integer", minimum: 1, maximum: 60, description: "Days of weigh-ins to list (default 30)" } },
+    },
+  },
+  {
+    name: "macrofactor_get_history",
+    title: "MacroFactor: past days of calories and macros",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    description:
+      "Read the user's calories, protein, carbs and fat for each of the past days from their " +
+      "MacroFactor food diary (via Apple Health), with the average of complete days and their " +
+      "current targets. Use for 'how did I eat this week', 'my average calories', 'did I hit " +
+      "protein', 'what did I eat yesterday' (totals only, not individual foods). Up to 14 days.",
+    inputSchema: {
+      type: "object",
+      properties: { days: { type: "integer", minimum: 1, maximum: 14, description: "Days including today (default 7)" } },
+    },
   },
 ];
 
@@ -172,6 +201,164 @@ export function todayView(today, queue, now, tz) {
 
 const brief = (item) => ({ id: item.id, name: item.food.name, ...item.food.nutrients });
 
+// ---- Apple Health history ------------------------------------------------
+
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+/** The local day (YYYY-MM-DD) of a date the phone sent: ISO 8601, or "Dec 4, 2026 at 8:00 AM". */
+export function dayOf(text, tz) {
+  const s = String(text || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
+    const ms = Date.parse(s);
+    return Number.isFinite(ms) ? localDate(ms, tz) : null;
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const m = s.match(/([A-Za-z]{3})[a-z]*\.? (\d{1,2}),? (\d{4})/);
+  const month = m ? MONTHS.indexOf(m[1].toLowerCase()) : -1;
+  if (month < 0) return null;
+  return `${m[3]}-${String(month + 1).padStart(2, "0")}-${m[2].padStart(2, "0")}`;
+}
+
+/**
+ * Read the Health text MF Log posts: for each type a "[type]" section of units, a
+ * "[type values]" section and a "[type dates]" section, one line per sample.
+ */
+export function parseHealth(text, tz) {
+  const sections = {};
+  let current = null;
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    const head = line.match(/^\[([a-z]+)( values| dates)?\]$/);
+    if (head) {
+      current = head[1] + (head[2] || " units");
+      sections[current] = [];
+    } else if (current && line) {
+      sections[current].push(line);
+    }
+  }
+  const out = {};
+  for (const key of ["weight", ...MACROS]) {
+    const values = sections[`${key} values`] || [];
+    const dates = sections[`${key} dates`] || [];
+    const samples = [];
+    // Lists of different lengths cannot be paired, so that type is read as empty.
+    if (values.length === dates.length) values.forEach((v, i) => {
+      const value = parseNumber(v), day = dayOf(dates[i], tz);
+      if (Number.isFinite(value) && day) samples.push({ day, value });
+    });
+    out[key] = { unit: (sections[`${key} units`] || [])[0] || null, samples };
+  }
+  return out;
+}
+
+/** Daily totals for the four macros and the day's average scale weight. */
+export function summariseHealth(parsed) {
+  const nutrition = {};
+  for (const k of MACROS) {
+    for (const { day, value } of parsed[k]?.samples || []) {
+      nutrition[day] ??= {};
+      nutrition[day][k] = round((nutrition[day][k] || 0) + value);
+    }
+  }
+  const byDay = {};
+  for (const { day, value } of parsed.weight?.samples || []) (byDay[day] ??= []).push(value);
+  const weights = Object.keys(byDay).sort().map((day) => ({
+    date: day,
+    weight: round(byDay[day].reduce((a, b) => a + b, 0) / byDay[day].length),
+  }));
+  return {
+    weight_unit: parsed.weight?.unit || null,
+    energy_unit: parsed.energy?.unit || null,
+    weights,
+    nutrition,
+  };
+}
+
+const dayNumber = (day) => Date.parse(day + "T00:00:00Z") / 86400000;
+
+/**
+ * A smoothed weight per weigh-in: an exponential moving average that moves 10% of the
+ * way to each day's weight, more after a gap. It evens out water swings the way trend
+ * weight does, but it is not MacroFactor's own trend.
+ */
+export function weightTrend(weights) {
+  let trend = null, last = null;
+  return weights.map(({ date, weight }) => {
+    if (trend === null) trend = weight;
+    else trend += (1 - 0.9 ** (dayNumber(date) - dayNumber(last))) * (weight - trend);
+    last = date;
+    return { date, weight, trend: round(trend) };
+  });
+}
+
+/** Change in trend per week between the latest weigh-in and the one nearest `days` before it. */
+function ratePerWeek(series, days) {
+  if (series.length < 2) return null;
+  const end = series[series.length - 1];
+  const target = dayNumber(end.date) - days;
+  const start = series.reduce((best, p) =>
+    Math.abs(dayNumber(p.date) - target) < Math.abs(dayNumber(best.date) - target) ? p : best);
+  const span = dayNumber(end.date) - dayNumber(start.date);
+  return span >= 3 ? round(((end.trend - start.trend) / span) * 7) : null;
+}
+
+const NO_HEALTH =
+  "No Apple Health data from the phone yet. Ask the user to run the 'MF Log' shortcut once " +
+  "by hand and allow it to read Weight, Dietary Energy, Protein, Carbohydrates and Total Fat.";
+
+export function weightView(history, days, now, tz) {
+  if (!history) return { known: false, message: NO_HEALTH };
+  const from = dayNumber(localDate(now, tz)) - days;
+  const series = weightTrend(history.weights);
+  const shown = series.filter((p) => dayNumber(p.date) > from);
+  const latest = series[series.length - 1];
+  return {
+    known: true,
+    unit: history.weight_unit,
+    latest_scale_weight: latest ? { date: latest.date, weight: latest.weight } : null,
+    trend_weight: latest?.trend ?? null,
+    change_per_week: { last_7_days: ratePerWeek(series, 7), last_28_days: ratePerWeek(series, 28) },
+    weigh_ins: shown,
+    last_synced: new Date(history.saved_at).toISOString(),
+    note:
+      "From Apple Health, which MacroFactor writes scale weights to. trend is a smoothed " +
+      "average computed here (it evens out day-to-day water swings), close to but not the " +
+      "same as MacroFactor's trend weight; change_per_week uses it. MacroFactor's " +
+      "expenditure is not available.",
+  };
+}
+
+export function historyView(history, today, days, now, tz) {
+  if (!history) return { known: false, message: NO_HEALTH };
+  const todayDay = localDate(now, tz);
+  const dates = [];
+  for (let i = days - 1; i >= 0; i--) dates.push(localDate(now - i * 86400000, tz));
+  const rows = dates.map((date) => {
+    const n = history.nutrition[date] || {};
+    const row = { date };
+    for (const k of MACROS) row[k] = n[k] ?? 0;
+    if (date === todayDay) row.partial = true;
+    if (!Object.keys(n).length) row.nothing_logged = true;
+    return row;
+  });
+  const full = rows.filter((r) => !r.partial && !r.nothing_logged);
+  const average = {};
+  for (const k of MACROS) average[k] = full.length ? round(full.reduce((a, r) => a + r[k], 0) / full.length) : null;
+  return {
+    known: true,
+    units: `energy in ${history.energy_unit || "kcal"}; protein, carbs, fat in grams`,
+    days: rows,
+    average_of_complete_days: average,
+    complete_days: full.length,
+    current_targets: today?.targets ?? null,
+    last_synced: new Date(history.saved_at).toISOString(),
+    note:
+      "Daily totals from Apple Health, which MacroFactor writes logged food to. Today is " +
+      "partial; days with nothing_logged are left out of the average. Targets are today's, " +
+      "not each past day's.",
+  };
+}
+
 // ---- tools ---------------------------------------------------------------
 
 export function buildFood(args) {
@@ -239,7 +426,19 @@ async function callTool(name, args, env, now) {
     for (const item of gone) await record(env, item.id, { status: "cancelled" });
     return { cancelled: gone.map(brief) };
   }
+  if (name === "macrofactor_get_weight") {
+    return weightView(await load(env, "health", null), clampDays(args?.days, 30, 60), now, env.TZ_NAME);
+  }
+  if (name === "macrofactor_get_history") {
+    const days = clampDays(args?.days, 7, 14);
+    return historyView(await load(env, "health", null), await load(env, "today", null), days, now, env.TZ_NAME);
+  }
   throw new Error(`Unknown tool ${name}`);
+}
+
+function clampDays(value, fallback, max) {
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) && n >= 1 ? Math.min(n, max) : fallback;
 }
 
 // ---- MCP (stateless Streamable HTTP, JSON responses) ---------------------
@@ -372,6 +571,17 @@ async function phoneToday(request, url, env, now) {
   return json({ ok: true, message: did + left, ...show, logged, not_taken: missed, ...view });
 }
 
+/** Store weight and daily nutrition read from Apple Health. An empty read keeps what was there. */
+async function phoneHealth(request, env, now) {
+  const summary = summariseHealth(parseHealth(await request.text(), env.TZ_NAME));
+  const days = Object.keys(summary.nutrition).length;
+  if (!summary.weights.length && !days) {
+    return json({ ok: false, error: "No Health samples could be read" }, 400);
+  }
+  await save(env, "health", { saved_at: now, ...summary });
+  return json({ ok: true, weigh_ins: summary.weights.length, nutrition_days: days });
+}
+
 // ---- routing -------------------------------------------------------------
 
 const json = (value, status = 200) =>
@@ -393,6 +603,7 @@ export default {
     if (area === "mcp" && !action) return mcp(request, env, now);
     if (area === "phone" && action === "pending" && request.method === "GET") return phonePending(env, now);
     if (area === "phone" && action === "today" && request.method === "POST") return phoneToday(request, url, env, now);
+    if (area === "phone" && action === "history" && request.method === "POST") return phoneHealth(request, env, now);
     return new Response("Not found", { status: 404 });
   },
 };

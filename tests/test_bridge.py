@@ -47,7 +47,8 @@ class GeneratorTests(unittest.TestCase):
         urls = [a["WFWorkflowActionParameters"]["WFURL"] for a in s.actions
                 if a["WFWorkflowActionIdentifier"] == "is.workflow.actions.downloadurl"]
         self.assertEqual(urls, ["https://w.example/phone/secret/pending",
-                                "https://w.example/phone/secret/today?logged=1"])
+                                "https://w.example/phone/secret/today?logged=1",
+                                "https://w.example/phone/secret/history"])
         mf = ids.index("com.sbs.diet.QuickAddFoodJSONIntent")
         repeats = [i for i, x in enumerate(ids) if x == "is.workflow.actions.repeat.each"]
         ifs = [i for i, x in enumerate(ids) if x == "is.workflow.actions.conditional"]
@@ -70,6 +71,31 @@ class GeneratorTests(unittest.TestCase):
         self.assertNotIn("is.workflow.actions.notification", ids)
         for i in ifs[::2]:  # every If is "has any value"
             self.assertEqual(s.actions[i]["WFWorkflowActionParameters"]["WFCondition"], 100)
+        self.check_refs(s)
+
+    def test_mf_log_reads_weight_and_nutrition_from_health_last(self):
+        s = gen.mf_log("https://w.example/phone/secret")
+        ids = [a["WFWorkflowActionIdentifier"] for a in s.actions]
+        finds = [a["WFWorkflowActionParameters"] for a in s.actions
+                 if a["WFWorkflowActionIdentifier"] == "is.workflow.actions.filter.health.quantity"]
+        rows = [f["WFContentItemFilter"]["Value"]["WFActionParameterFilterTemplates"] for f in finds]
+        self.assertEqual([r[0]["Values"]["Enumeration"]["Value"] for r in rows],
+                         ["Weight", "Dietary Calories", "Protein", "Carbohydrates", "Total Fat"])
+        self.assertEqual([f.get("WFHKSampleFilteringUnit") for f in finds], [None, "kcal", None, None, None])
+        self.assertEqual([r[1]["Values"]["Number"] for r in rows], ["60", "14", "14", "14", "14"])
+        # 1001 is "is in the last"; 1002 showed on the phone as "is today".
+        self.assertEqual({r[1]["Operator"] for r in rows}, {1001})
+        # Health comes after the meals are logged and the alert, and posts to /history.
+        self.assertGreater(ids.index("is.workflow.actions.filter.health.quantity"),
+                           ids.index("is.workflow.actions.showresult"))
+        last = s.actions[-1]["WFWorkflowActionParameters"]
+        self.assertEqual(last["WFURL"], "https://w.example/phone/secret/history")
+        body = next(a["WFWorkflowActionParameters"]["WFTextActionText"]["Value"]["string"]
+                    for a in s.actions if a["WFWorkflowActionParameters"].get("CustomOutputName") == "Health")
+        self.assertIn("[weight dates]", body)
+        self.assertIn("[fat values]", body)
+        # Details are read inside the text, so an empty search cannot stop the run.
+        self.assertNotIn("is.workflow.actions.properties.health.quantity", ids)
         self.check_refs(s)
 
     def test_totals_read_four_macros_eaten_and_remaining(self):

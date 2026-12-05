@@ -16,6 +16,7 @@ Not affiliated with MacroFactor or Stronger By Science. You need your own MacroF
 
 - **Logging.** Gemini estimates calories and macros and calls `macrofactor_log_food`. The server queues the entry. When **MF Log** runs on the phone (automatically when you open or close MacroFactor, or from the home-screen icon), it fetches everything queued and logs each entry with MacroFactor's `Log by JSON` action.
 - **Reading.** Every MF Log run, including the automatic one whenever you open or close MacroFactor, reads today's eaten and remaining calories, protein, carbs and fat with MacroFactor's `Get Nutrition State` action and posts them to the server. Gemini reads them with `macrofactor_get_today`.
+- **History.** MacroFactor's Shortcuts actions cover only today, so each MF Log run also reads the last 60 days of weight and 14 days of calories, protein, carbs and fat from Apple Health (MacroFactor writes both there) and posts them to the server. Gemini reads them with `macrofactor_get_weight` and `macrofactor_get_history`.
 
 ### Tools Gemini gets
 
@@ -25,10 +26,13 @@ Not affiliated with MacroFactor or Stronger By Science. You need your own MacroF
 | `macrofactor_log_food` | Log one meal to MacroFactor (name, kcal, protein, carbs, fat, optional icon and notes) |
 | `macrofactor_recent_logs` | What is queued, plus recent history with each entry's status |
 | `macrofactor_undo_log` | Undo a logged meal before it reaches the MacroFactor app |
+| `macrofactor_get_weight` | Scale weigh-ins, a smoothed trend weight, and the change per week over 7 and 28 days |
+| `macrofactor_get_history` | Calories and macros for each of the past days (up to 14), with the average of complete days |
 
 ## What you need
 
 - An iPhone with MacroFactor and the Shortcuts app
+- MacroFactor connected to Apple Health (MacroFactor → Settings → Integrations), writing nutrition and weight, for the weight and history tools
 - A Mac (the Shortcut file is signed with the macOS `shortcuts` command) with Python 3.9+ and Node 20+
 - A free Cloudflare account
 - A Gemini plan that allows custom MCP connectors (Google AI Pro or Ultra at the time of writing), or any other MCP client that takes a remote server URL
@@ -89,7 +93,12 @@ python3 gen.py --server=https://macrofactor-bridge.<you>.workers.dev/phone/$(cat
 
 This writes `dist/MF Log.shortcut` with your server URL baked in (`dist/` is git-ignored for that reason). AirDrop it to the iPhone and add it. Optionally add MF Log to the home screen for a manual run: long-press it in Shortcuts → Add to Home Screen.
 
-The first time the Shortcut runs, iOS asks whether it may contact your server and use MacroFactor. Choose Always Allow so the automatic runs are not interrupted by the question.
+The first time the Shortcut runs, iOS asks whether it may contact your server and use MacroFactor. Choose Always Allow so the automatic runs are not interrupted by the question. It also asks to read Weight, Dietary Energy, Protein, Carbohydrates and Total Fat from Health; turn them all on. Run MF Log once by hand from the Shortcuts app so these questions come up there, not during an automatic run.
+
+Two more switches are needed for the weight and history tools, or the run stops with a dialog:
+
+- "No Samples Found": Shortcuts has no access to that Health type. In the Health app, tap your profile picture → Apps → Shortcuts → Turn On All. If a type is not listed there, open MF Log for editing and pick the type again in its Find Health Samples step, which makes Shortcuts ask for it.
+- "This action is trying to share N Health items, which is not allowed": in Settings → Apps → Shortcuts → Advanced, turn on **Allow Sharing Large Amounts of Data**.
 
 If you redeploy under a different URL or change the token, run `gen.py` again and replace the Shortcut on the phone, then re-pick it in the automation (step 4).
 
@@ -129,6 +138,8 @@ Without this automation, meals are logged only when you run MF Log yourself, and
 - MF Log logs without MacroFactor's confirm screen; you have already seen the numbers in the chat. Delete a wrong entry in the app.
 - MacroFactor's log action can finish without adding anything. MF Log reads calories eaten before and after logging; if the total did not rise, it shows "NOT LOGGED" and the meal stays queued for the next run.
 - Gemini asks you to allow a tool call before it runs. We found no setting in the Gemini app to turn that off.
+- Weight and past days come from Apple Health, so they are only as complete as what MacroFactor writes there. The trend weight is a smoothed average computed on the server (10% a day toward each weigh-in), close to but not MacroFactor's own trend. MacroFactor's expenditure estimate is not available to Shortcuts.
+- Daily totals add up every nutrition sample in Health. If another app also writes food to Health, its entries are counted too.
 - Gemini sees totals as of the last MF Log run. `macrofactor_get_today` reports how old they are.
 - Targets are derived as eaten + remaining-to-goal. If the last sync was on an earlier day, today is shown as nothing eaten against that day's targets.
 - The estimates are the model's. Published restaurant nutrition is used when the model finds it; otherwise it is a judgment call.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import worker, { buildFood, normalise, parseNumber, todayView, TOOLS } from "../src/bridge.js";
+import worker, { buildFood, dayOf, normalise, parseHealth, parseNumber, todayView, TOOLS, weightTrend } from "../src/bridge.js";
 
 const TOKEN = "t".repeat(32);
 
@@ -202,5 +202,65 @@ test("a sync with nothing sent says Synced, and takes values the Shortcut sends 
 
 test("read tools are annotated read-only so clients can skip their confirmation prompt", () => {
   const readOnly = Object.fromEntries(TOOLS.map((t) => [t.name, t.annotations.readOnlyHint]));
-  assert.deepEqual(readOnly, { macrofactor_get_today: true, macrofactor_log_food: false, macrofactor_recent_logs: true, macrofactor_undo_log: false });
+  assert.deepEqual(readOnly, { macrofactor_get_today: true, macrofactor_log_food: false, macrofactor_recent_logs: true, macrofactor_undo_log: false, macrofactor_get_weight: true, macrofactor_get_history: true });
+});
+
+// What MF Log posts from Apple Health: units, values and ISO dates, one line per sample.
+function healthText(sections) {
+  return Object.entries(sections).map(([key, rows]) =>
+    `[${key}]\n${rows.map((r) => r[2]).join("\n")}\n[${key} values]\n${rows.map((r) => r[0]).join("\n")}\n[${key} dates]\n${rows.map((r) => r[1]).join("\n")}\n`).join("");
+}
+
+test("dayOf reads ISO and US-formatted dates as the local day", () => {
+  assert.equal(dayOf("2026-12-04T23:30:00-05:00", "America/New_York"), "2026-12-04");
+  assert.equal(dayOf("2026-12-05T03:30:00Z", "America/New_York"), "2026-12-04");
+  assert.equal(dayOf("Dec 4, 2026 at 8:00 AM", "America/New_York"), "2026-12-04");
+  assert.equal(dayOf("September 9, 2026 at 8:00\u202fAM", "America/New_York"), "2026-09-09");
+  assert.equal(dayOf("yesterday", "America/New_York"), null);
+});
+
+test("parseHealth pairs values with dates and skips a type whose lists do not match", () => {
+  const text = "[weight]\nlb\nlb\n[weight values]\n180.4\n179.8\n[weight dates]\n2026-12-03T07:00:00-05:00\n2026-12-04T07:00:00-05:00\n" +
+    "[energy]\nkcal\n[energy values]\n500\n700\n[energy dates]\n2026-12-04T12:00:00-05:00\n";
+  const parsed = parseHealth(text, "America/New_York");
+  assert.equal(parsed.weight.unit, "lb");
+  assert.deepEqual(parsed.weight.samples, [{ day: "2026-12-03", value: 180.4 }, { day: "2026-12-04", value: 179.8 }]);
+  assert.deepEqual(parsed.energy.samples, []);
+  assert.deepEqual(parsed.protein.samples, []);
+});
+
+test("weightTrend smooths and moves further after a gap", () => {
+  const t = weightTrend([{ date: "2026-12-01", weight: 180 }, { date: "2026-12-02", weight: 190 }, { date: "2026-12-12", weight: 170 }]);
+  assert.deepEqual(t.map((p) => p.trend), [180, 181, 173.8]);
+});
+
+test("phone posts Health data; weight and history tools read it", async () => {
+  const e = env();
+  const noData = await tool(e, "macrofactor_get_weight");
+  assert.equal(noData.data.known, false);
+  assert.equal((await call(e, `/phone/${TOKEN}/history`, { method: "POST", body: "[weight]\n" })).status, 400);
+
+  // Fourteen daily weigh-ins dropping 0.2 lb a day, and two days of food in two entries each.
+  const day = (i) => new Date(Date.now() - i * 86400000);
+  const iso = (d) => d.toISOString();
+  const weights = Array.from({ length: 14 }, (_, k) => [String(187.4 + 0.2 * (13 - k)), iso(day(13 - k)), "lb"]);
+  const food = (kcal) => [[kcal, iso(day(1)), "kcal"], [kcal, iso(day(1)), "kcal"], [kcal, iso(day(2)), "kcal"]];
+  const body = healthText({ weight: weights, energy: food("600"), protein: food("40"), carbs: food("50"), fat: food("20") });
+  const posted = await (await call(e, `/phone/${TOKEN}/history`, { method: "POST", body })).json();
+  assert.deepEqual(posted, { ok: true, weigh_ins: 14, nutrition_days: 2 });
+
+  const w = (await tool(e, "macrofactor_get_weight", { days: 7 })).data;
+  assert.equal(w.unit, "lb");
+  assert.equal(w.latest_scale_weight.weight, 187.4);
+  assert.ok(w.weigh_ins.length >= 6 && w.weigh_ins.length <= 8);
+  assert.ok(w.change_per_week.last_7_days < 0);
+  assert.ok(w.trend_weight > 187.4 && w.trend_weight < 190);
+
+  const h = (await tool(e, "macrofactor_get_history", { days: 3 })).data;
+  assert.equal(h.days.length, 3);
+  assert.equal(h.days[2].partial, true);
+  assert.deepEqual(h.days.map((d) => d.energy), [600, 1200, 0]);
+  assert.equal(h.complete_days, 2);
+  assert.deepEqual(h.average_of_complete_days, { energy: 900, protein: 60, carbs: 75, fat: 30 });
+  assert.equal((await tool(e, "macrofactor_get_history", { days: 99 })).data.days.length, 14);
 });

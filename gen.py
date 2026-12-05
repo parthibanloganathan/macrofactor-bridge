@@ -120,6 +120,74 @@ def post_totals(s, server, before):
                  WFHTTPMethod="POST", WFHTTPBodyType="File", WFRequestVariable=attach(totals))
 
 
+# MacroFactor has no Shortcuts action for weight or past days, but it writes both to
+# Apple Health. Each entry: section name sent to the server, Shortcuts' name for the Health
+# type, days, unit. Names and unit are as read from a Shortcut that works on the phone:
+# the picker shows "Dietary Energy" but stores "Dietary Calories", and with the shown name
+# the step finds nothing.
+HEALTH = [
+    ("weight", "Weight", 60, None),
+    ("energy", "Dietary Calories", 14, "kcal"),
+    ("protein", "Protein", 14, None),
+    ("carbs", "Carbohydrates", 14, None),
+    ("fat", "Total Fat", 14, None),
+]
+
+# Dates go out as ISO 8601 so the server need not read the phone's locale.
+ISO_DATE = [{"Type": "WFDateFormatVariableAggrandizement", "WFDateFormatStyle": "ISO 8601",
+             "WFISO8601IncludeTime": True}]
+
+
+def health_samples(s, label, days, unit=None):
+    """Find Health Samples of one type started in the last `days` days."""
+    extra = {"WFHKSampleFilteringUnit": unit} if unit else {}
+    rows = [
+        {"Bounded": True, "Operator": 4, "Property": "Type", "Removable": False,
+         "Values": {"Enumeration": {"Value": label,
+                                    "WFSerializationType": "WFStringSubstitutableState"}}},
+        # Date operators: 1001 "is in the last" (Number of Unit; 16 is days), 1002 "is today".
+        {"Bounded": True, "Operator": 1001, "Property": "Start Date", "Removable": False,
+         "Values": {"Number": str(days), "Unit": 16}},
+    ]
+    return s.add("is.workflow.actions.filter.health.quantity", label + " Samples",
+                 WFContentItemFilter={
+                     "Value": {"WFActionParameterFilterPrefix": 1,
+                               "WFContentPredicateBoundedDate": False,
+                               "WFActionParameterFilterTemplates": rows},
+                     "WFSerializationType": "WFContentPredicateTableTemplate"}, **extra)
+
+
+def detail(samples, prop, *extra):
+    """One detail of every sample, read inside the text: one line per sample.
+
+    Read this way, not with Get Details of Health Sample, so a type with no samples
+    gives empty text instead of stopping the Shortcut with "No samples found".
+    """
+    return dict(samples, Aggrandizements=[
+        {"Type": "WFPropertyVariableAggrandizement", "PropertyName": prop}, *extra])
+
+
+def post_health(s, server):
+    """Send weight and daily nutrition from Apple Health as plain text, one section a type:
+
+        [weight]          unit of each sample, one per line
+        ...
+        [weight values]
+        ...
+        [weight dates]
+        ...
+    """
+    parts = []
+    for key, label, days, unit in HEALTH:
+        samples = health_samples(s, label, days, unit)
+        parts += ["[%s]\n" % key, detail(samples, "Unit"),
+                  "\n[%s values]\n" % key, detail(samples, "Value"),
+                  "\n[%s dates]\n" % key, detail(samples, "Start Date", *ISO_DATE), "\n"]
+    body = s.text("Health", *parts)
+    s.add("is.workflow.actions.downloadurl", "Health Reply", WFURL=server + "/history",
+          WFHTTPMethod="POST", WFHTTPBodyType="File", WFRequestVariable=attach(body))
+
+
 def mf_log(server):
     """Log every meal queued by the MCP server in MacroFactor, then sync the day's totals.
 
@@ -156,6 +224,8 @@ def mf_log(server):
           WFCondition=100, WFInput={"Type": "Variable", "Variable": attach(alert)})
     s.add("is.workflow.actions.showresult", Text=tokens(alert))
     s.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=2)
+    # Last, so a Health problem cannot stop meals from being logged.
+    post_health(s, server)
     return s
 
 
