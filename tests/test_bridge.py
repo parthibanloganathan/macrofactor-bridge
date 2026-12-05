@@ -53,6 +53,8 @@ class GeneratorTests(unittest.TestCase):
         ifs = [i for i, x in enumerate(ids) if x == "is.workflow.actions.conditional"]
         self.assertTrue(ifs[0] < repeats[0] < mf < repeats[1] < ifs[1])
         self.assertIs(s.actions[mf]["WFWorkflowActionParameters"]["confirmParsing"], False)
+        # MacroFactor's "Logged your food." card stays hidden.
+        self.assertIs(s.actions[mf]["WFWorkflowActionParameters"]["ShowWhenRun"], False)
         # Calories eaten are read once before logging, so the server can tell whether the
         # meals landed. The sync sits after the If, so it runs even when nothing was queued.
         reads = [i for i, x in enumerate(ids) if x == "com.sbs.diet.GetNutritionStateAppIntent"]

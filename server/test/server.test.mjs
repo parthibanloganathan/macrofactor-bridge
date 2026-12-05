@@ -104,14 +104,14 @@ test("todayView: same day, next day, and nothing synced", () => {
 
 test("log, fetch on the phone, post the summary: the entry ends up logged", async () => {
   const e = env();
-  const bad = await tool(e, "log_food", { ...BOWL, calories: 100 });
+  const bad = await tool(e, "macrofactor_log_food", { ...BOWL, calories: 100 });
   assert.ok(bad.isError);
-  const logged = await tool(e, "log_food", BOWL);
+  const logged = await tool(e, "macrofactor_log_food", BOWL);
   assert.equal(logged.data.status, "queued");
   assert.match(logged.data.next_step, /run the 'MF Log' shortcut/);
-  await tool(e, "log_food", { ...BOWL, name: 'Side of "chips"' });
+  await tool(e, "macrofactor_log_food", { ...BOWL, name: 'Side of "chips"' });
 
-  const before = await tool(e, "get_today");
+  const before = await tool(e, "macrofactor_get_today");
   assert.equal(before.data.known, false);
   assert.equal(before.data.queued_not_yet_logged.length, 2);
 
@@ -120,19 +120,19 @@ test("log, fetch on the phone, post the summary: the entry ends up logged", asyn
   assert.equal(JSON.parse(pending.foods[1]).name, 'Side of "chips"');
   assert.deepEqual(JSON.parse(pending.foods[0]).nutrients, { energy: 700, protein: 45, carbs: 70, fat: 25 });
   assert.equal((await (await call(e, `/phone/${TOKEN}/pending`)).json()).count, 0);
-  assert.deepEqual((await tool(e, "get_pending_logs")).data.recent.map((h) => h.status), ["sent_to_phone", "sent_to_phone"]);
+  assert.deepEqual((await tool(e, "macrofactor_recent_logs")).data.recent.map((h) => h.status), ["sent_to_phone", "sent_to_phone"]);
 
   const posted = await (await call(e, `/phone/${TOKEN}/today?logged=1`, { method: "POST", body: JSON.stringify(SUMMARY) })).json();
   assert.equal(posted.message, "Logged 2 meals. Left today: 950 kcal, 85 g protein, 90 g carbs, 25 g fat");
-  assert.deepEqual((await tool(e, "get_pending_logs")).data.recent.map((h) => h.status), ["logged", "logged"]);
-  const after = await tool(e, "get_today");
+  assert.deepEqual((await tool(e, "macrofactor_recent_logs")).data.recent.map((h) => h.status), ["logged", "logged"]);
+  const after = await tool(e, "macrofactor_get_today");
   assert.deepEqual(after.data.remaining, { energy: 950, protein: 85, carbs: 90, fat: 25 });
   assert.deepEqual(after.data.queued_not_yet_logged, []);
 });
 
 test("meals MacroFactor did not take go back in the queue instead of being called logged", async () => {
   const e = env();
-  const { data } = await tool(e, "log_food", BOWL);
+  const { data } = await tool(e, "macrofactor_log_food", BOWL);
   const today = (before) =>
     call(e, `/phone/${TOKEN}/today?logged=1`, { method: "POST", body: JSON.stringify({ ...SUMMARY, before }) }).then((r) => r.json());
 
@@ -142,7 +142,7 @@ test("meals MacroFactor did not take go back in the queue instead of being calle
   assert.match(missed.message, /^NOT LOGGED: MacroFactor did not take 1 meal\. Run MF Log again\./);
   assert.equal(missed.not_taken, 1);
   assert.equal(missed.alert, missed.message);
-  const pendingLogs = (await tool(e, "get_pending_logs")).data;
+  const pendingLogs = (await tool(e, "macrofactor_recent_logs")).data;
   assert.deepEqual(pendingLogs.queued.map((q) => q.id), [data.id]);
   assert.equal(pendingLogs.recent[0].status, "queued");
 
@@ -151,7 +151,7 @@ test("meals MacroFactor did not take go back in the queue instead of being calle
   const landed = await today("550");
   assert.match(landed.message, /^Logged 1 meal\./);
   assert.equal(landed.alert, undefined);
-  assert.equal((await tool(e, "get_pending_logs")).data.recent[0].status, "logged");
+  assert.equal((await tool(e, "macrofactor_recent_logs")).data.recent[0].status, "logged");
   assert.equal((await (await call(e, `/phone/${TOKEN}/pending`)).json()).count, 0);
 });
 
@@ -169,11 +169,11 @@ test("today accepts query params and rejects an empty post", async () => {
 
 test("cancel removes one queued meal or all of them", async () => {
   const e = env();
-  const a = await tool(e, "log_food", BOWL);
-  await tool(e, "log_food", BOWL);
-  assert.ok((await tool(e, "cancel_pending_log", { id: "missing" })).isError);
-  assert.equal((await tool(e, "cancel_pending_log", { id: a.data.id })).data.cancelled.length, 1);
-  assert.equal((await tool(e, "cancel_pending_log")).data.cancelled.length, 1);
+  const a = await tool(e, "macrofactor_log_food", BOWL);
+  await tool(e, "macrofactor_log_food", BOWL);
+  assert.ok((await tool(e, "macrofactor_undo_log", { id: "missing" })).isError);
+  assert.equal((await tool(e, "macrofactor_undo_log", { id: a.data.id })).data.cancelled.length, 1);
+  assert.equal((await tool(e, "macrofactor_undo_log")).data.cancelled.length, 1);
   assert.equal((await (await call(e, `/phone/${TOKEN}/pending`)).json()).count, 0);
 });
 
@@ -202,5 +202,5 @@ test("a sync with nothing sent says Synced, and takes values the Shortcut sends 
 
 test("read tools are annotated read-only so clients can skip their confirmation prompt", () => {
   const readOnly = Object.fromEntries(TOOLS.map((t) => [t.name, t.annotations.readOnlyHint]));
-  assert.deepEqual(readOnly, { get_today: true, log_food: false, get_pending_logs: true, cancel_pending_log: false });
+  assert.deepEqual(readOnly, { macrofactor_get_today: true, macrofactor_log_food: false, macrofactor_recent_logs: true, macrofactor_undo_log: false });
 });

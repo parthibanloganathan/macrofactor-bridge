@@ -14,17 +14,17 @@ Not affiliated with MacroFactor or Stronger By Science. You need your own MacroF
   meal, calls tools)   today's totals)                                   Get Nutrition State
 ```
 
-- **Logging.** Gemini estimates calories and macros and calls `log_food`. The server queues the entry. When **MF Log** runs on the phone (automatically when you open or close MacroFactor, or from the home-screen icon), it fetches everything queued and logs each entry with MacroFactor's `Log by JSON` action.
-- **Reading.** Every MF Log run, including the automatic one whenever you open or close MacroFactor, reads today's eaten and remaining calories, protein, carbs and fat with MacroFactor's `Get Nutrition State` action and posts them to the server. Gemini reads them with `get_today`.
+- **Logging.** Gemini estimates calories and macros and calls `macrofactor_log_food`. The server queues the entry. When **MF Log** runs on the phone (automatically when you open or close MacroFactor, or from the home-screen icon), it fetches everything queued and logs each entry with MacroFactor's `Log by JSON` action.
+- **Reading.** Every MF Log run, including the automatic one whenever you open or close MacroFactor, reads today's eaten and remaining calories, protein, carbs and fat with MacroFactor's `Get Nutrition State` action and posts them to the server. Gemini reads them with `macrofactor_get_today`.
 
 ### Tools Gemini gets
 
 | Tool | What it does |
 |---|---|
-| `get_today` | Eaten, remaining and targets for today, how fresh they are, and anything queued |
-| `log_food` | Queue one meal (name, kcal, protein, carbs, fat, optional icon and notes) |
-| `get_pending_logs` | What is queued, plus recent history with each entry's status |
-| `cancel_pending_log` | Remove a queued meal before the phone fetches it |
+| `macrofactor_get_today` | Eaten, remaining and targets for today, how fresh they are, and anything queued |
+| `macrofactor_log_food` | Log one meal to MacroFactor (name, kcal, protein, carbs, fat, optional icon and notes) |
+| `macrofactor_recent_logs` | What is queued, plus recent history with each entry's status |
+| `macrofactor_undo_log` | Undo a logged meal before it reaches the MacroFactor app |
 
 ## What you need
 
@@ -113,7 +113,7 @@ Installing the Shortcut is not enough on its own; it only runs when something st
 4. Choose **Run Immediately**, not Run After Confirmation.
 5. Pick **MF Log** as the shortcut to run.
 
-To check it, change something in MacroFactor, leave the app, and ask Gemini what you have left. `get_today` should report totals a few seconds old. MF Log shows nothing when it runs, unless MacroFactor did not take a meal.
+To check it, change something in MacroFactor, leave the app, and ask Gemini what you have left. `macrofactor_get_today` should report totals a few seconds old. MF Log shows nothing when it runs, not even MacroFactor's "Logged your food." card, unless MacroFactor did not take a meal.
 
 Without this automation, meals are logged only when you run MF Log yourself, and changes you make directly in MacroFactor (logging by hand, deleting an entry) do not reach Gemini until then.
 
@@ -129,7 +129,7 @@ Without this automation, meals are logged only when you run MF Log yourself, and
 - MF Log logs without MacroFactor's confirm screen; you have already seen the numbers in the chat. Delete a wrong entry in the app.
 - MacroFactor's log action can finish without adding anything. MF Log reads calories eaten before and after logging; if the total did not rise, it shows "NOT LOGGED" and the meal stays queued for the next run.
 - Gemini asks you to allow a tool call before it runs. We found no setting in the Gemini app to turn that off.
-- Gemini sees totals as of the last MF Log run. `get_today` reports how old they are.
+- Gemini sees totals as of the last MF Log run. `macrofactor_get_today` reports how old they are.
 - Targets are derived as eaten + remaining-to-goal. If the last sync was on an earlier day, today is shown as nothing eaten against that day's targets.
 - The estimates are the model's. Published restaurant nutrition is used when the model finds it; otherwise it is a judgment call.
 - MacroFactor's private backend is deliberately not used. It has been closed to third-party clients since May 2026, and using it would break their terms.

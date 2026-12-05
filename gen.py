@@ -138,9 +138,12 @@ def mf_log(server):
     s.add("is.workflow.actions.repeat.each", GroupingIdentifier=loop, WFControlFlowMode=0,
           WFInput=attach(foods))
     # The server sends each food as JSON text, so it reaches MacroFactor untouched.
+    # ShowWhenRun off hides MacroFactor's "Logged your food." card, which otherwise pops
+    # up over the app every time the automation logs a meal.
     s.add("com.sbs.diet.QuickAddFoodJSONIntent", "Summary",
           AppIntentDescriptor=dict(MF, AppIntentIdentifier="QuickAddFoodJSONIntent"),
-          confirmParsing=False, json=tokens({"Type": "Variable", "VariableName": "Repeat Item"}))
+          confirmParsing=False, ShowWhenRun=False,
+          json=tokens({"Type": "Variable", "VariableName": "Repeat Item"}))
     s.add("is.workflow.actions.repeat.each", GroupingIdentifier=loop, WFControlFlowMode=2)
     s.add("is.workflow.actions.conditional", GroupingIdentifier=group, WFControlFlowMode=2)
     reply = post_totals(s, server, before)

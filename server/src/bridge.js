@@ -1,6 +1,6 @@
 // MacroFactor bridge: an MCP server for the Gemini app plus two endpoints the
 // iPhone Shortcuts call. MacroFactor has no API, so food reaches it through the
-// phone: log_food queues an entry, the "MF Log" Shortcut fetches the queue, logs
+// phone: macrofactor_log_food queues an entry, the "MF Log" Shortcut fetches the queue, logs
 // each entry with MacroFactor's Log by JSON action and posts back the day's summary.
 
 const MACROS = ["energy", "protein", "carbs", "fat"];
@@ -21,37 +21,41 @@ export const ICONS = [
 ];
 
 const INSTRUCTIONS =
-  "This server is the user's MacroFactor food tracker. Use get_today to see what they have " +
-  "eaten and what is left today before suggesting meals. To log a meal, estimate its " +
-  "calories, protein, carbs and fat yourself (prefer the restaurant's published nutrition; " +
-  "otherwise estimate from typical portions and lean slightly high for restaurant oil and " +
-  "sauces), then call log_food once per meal. log_food only queues the entry: it reaches " +
-  "MacroFactor the next time the user opens the MacroFactor app on their iPhone (or runs the " +
-  "'MF Log' shortcut), so tell them it will appear when they next open MacroFactor. Do not say a meal is logged until get_today or " +
-  "get_pending_logs shows it landed.";
+  "You are connected to the user's MacroFactor account (nutrition and calorie tracker) through " +
+  "these tools, so you CAN log food to MacroFactor and read their daily macros. Never tell the " +
+  "user you are not connected to MacroFactor. When they say they ate something, or ask to log, " +
+  "track or add food, estimate its calories, protein, carbs and fat yourself (prefer the " +
+  "restaurant's published nutrition; otherwise estimate from typical portions and lean slightly " +
+  "high for restaurant oil and sauces) and call macrofactor_log_food once per meal without " +
+  "asking for the numbers. Before suggesting what to eat or answering what they have left, call " +
+  "macrofactor_get_today. Logged meals appear in the MacroFactor app the next time the user " +
+  "opens it on their iPhone (or runs the 'MF Log' shortcut); tell them that after logging.";
 
 const number = (description) => ({ type: "number", minimum: 0, description });
 
 export const TOOLS = [
   {
-    name: "get_today",
-    title: "Today's nutrition",
+    name: "macrofactor_get_today",
+    title: "MacroFactor: today's calories and macros",
     annotations: { readOnlyHint: true, openWorldHint: false },
     description:
-      "What the user has eaten today and what is left against their MacroFactor targets " +
-      "(kcal and grams of protein, carbs, fat), how fresh those numbers are, and any meals " +
-      "queued but not yet logged on the phone. Call this before suggesting what to eat.",
+      "Read today's nutrition from the user's MacroFactor food diary: calories (kcal), protein, " +
+      "carbs and fat eaten so far, their daily targets, and what is left, plus how fresh the " +
+      "numbers are and any meals logged but not yet showing in the app. Use for 'what do I have " +
+      "left today', 'how much protein have I had', and before suggesting what to eat.",
     inputSchema: { type: "object", properties: {} },
   },
   {
-    name: "log_food",
-    title: "Queue a meal",
+    name: "macrofactor_log_food",
+    title: "MacroFactor: log food",
     // Adds to a queue the user empties by hand; nothing is overwritten or removed.
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     description:
-      "Queue one meal for MacroFactor with nutrition you estimated for the amount actually " +
-      "eaten. Sum several dishes into one entry. It is logged the next time the user opens " +
-      "MacroFactor on their iPhone or runs the 'MF Log' shortcut, at that moment's time.",
+      "Log a meal or food to the user's MacroFactor food diary. Use whenever the user says they " +
+      "ate or drank something, or asks to log, track or add food to MacroFactor. You estimate " +
+      "calories, protein, carbs and fat for the amount actually eaten; sum several dishes from one " +
+      "meal into one entry. The entry shows up in MacroFactor the next time the user opens the " +
+      "app on their iPhone (or runs the 'MF Log' shortcut), timed at that moment.",
     inputSchema: {
       type: "object",
       properties: {
@@ -67,20 +71,24 @@ export const TOOLS = [
     },
   },
   {
-    name: "get_pending_logs",
-    title: "Pending food logs",
+    name: "macrofactor_recent_logs",
+    title: "MacroFactor: recent food logs",
     annotations: { readOnlyHint: true, openWorldHint: false },
     description:
-      "Meals queued and not yet fetched by the phone, plus recent history with each entry's " +
-      "status: queued, sent_to_phone, logged or cancelled.",
+      "List food logged to MacroFactor through these tools: meals waiting to reach the app, and " +
+      "recent entries with their status (queued, sent_to_phone, logged or cancelled). Use to " +
+      "check whether a meal made it into MacroFactor, or to find an id to undo.",
     inputSchema: { type: "object", properties: {} },
   },
   {
-    name: "cancel_pending_log",
-    title: "Cancel a queued meal",
+    name: "macrofactor_undo_log",
+    title: "MacroFactor: undo a food log",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
-    description: "Remove a queued meal before the phone fetches it. Omit id to cancel all queued meals.",
-    inputSchema: { type: "object", properties: { id: { type: "string", description: "id from log_food" } } },
+    description:
+      "Undo a meal logged with macrofactor_log_food that has not reached the MacroFactor app yet. " +
+      "Omit id to undo every meal still waiting. Once a meal shows as logged, the user must " +
+      "delete it in the MacroFactor app.",
+    inputSchema: { type: "object", properties: { id: { type: "string", description: "id returned by macrofactor_log_food" } } },
   },
 ];
 
@@ -202,10 +210,10 @@ export function buildFood(args) {
 
 async function callTool(name, args, env, now) {
   const queue = await load(env, "queue", []);
-  if (name === "get_today") {
+  if (name === "macrofactor_get_today") {
     return todayView(await load(env, "today", null), queue, now, env.TZ_NAME);
   }
-  if (name === "log_food") {
+  if (name === "macrofactor_log_food") {
     const { food, errors } = buildFood(args);
     if (errors) throw new Error(errors.join("; "));
     if (queue.length >= QUEUE_LIMIT) throw new Error("Too many meals are queued. Ask the user to run the 'MF Log' shortcut.");
@@ -218,13 +226,13 @@ async function callTool(name, args, env, now) {
       status: "queued",
       queued: food,
       next_step:
-        "It is logged the next time the user opens MacroFactor on their iPhone, or at once if they run the 'MF Log' shortcut.",
+        "Sent to MacroFactor. Tell the user it will appear in their MacroFactor diary the next time they open the app, or at once if they run the 'MF Log' shortcut.",
     };
   }
-  if (name === "get_pending_logs") {
+  if (name === "macrofactor_recent_logs") {
     return { queued: queue.map(brief), recent: await load(env, "history", []) };
   }
-  if (name === "cancel_pending_log") {
+  if (name === "macrofactor_undo_log") {
     const gone = queue.filter((item) => !args?.id || item.id === args.id);
     if (args?.id && !gone.length) throw new Error(`No queued meal has id ${args.id}; it may already be on the phone.`);
     await save(env, "queue", queue.filter((item) => !gone.includes(item)));
@@ -245,7 +253,7 @@ async function rpc(message, env, now) {
       return ok({
         protocolVersion: params?.protocolVersion || "2025-06-18",
         capabilities: { tools: {} },
-        serverInfo: { name: "macrofactor-bridge", title: "MacroFactor", version: "1.0.0" },
+        serverInfo: { name: "macrofactor", title: "MacroFactor", version: "1.1.0" },
         instructions: INSTRUCTIONS,
       });
     case "ping":
